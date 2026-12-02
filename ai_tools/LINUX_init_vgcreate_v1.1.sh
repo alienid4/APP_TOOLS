@@ -1,8 +1,8 @@
 #!/bin/bash
-# LINUX_init_vgcreate.sh — 互動式建立 VG / LV，並寫進 /etc/fstab（開機自動掛載）
+# LINUX_init_vgcreate_v1.1.sh — 互動式建立 VG / LV，並寫進 /etc/fstab（開機自動掛載）
 #   v1.0 2026-12-02
 #   v1.1 2026-12-02：「看目前狀態」加 df -h 掛載後使用量
-# 用法：sudo bash LINUX_init_vgcreate.sh      （可由 menu.sh 呼叫）
+# 用法：sudo bash LINUX_init_vgcreate_v1.1.sh      （可由 menu.sh 呼叫）
 # 流程：
 #   1) 建 VG：列出「空的磁碟」→ 選磁碟 → 問 VG 名稱（預設 apvg）→ 確認 → pvcreate/vgcreate
 #   2) 建 LV：問 VG → 問 LV 名稱 → 問大小（例 20G、500M、或 ALL＝剩餘全部）→ 問掛載點

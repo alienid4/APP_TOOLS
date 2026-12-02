@@ -1,6 +1,6 @@
 # ============================================================
 # golive_site.conf — 伺服器上線前檢查的「公司內部值」設定檔
-#   放在 golive_check_linux_v1.sh 同一個資料夾；腳本開頭自動讀入。
+#   放在 golive_check_linux_v*.sh 同一個資料夾；腳本開頭自動讀入。
 #   ★ 本檔是空白範本；複製成 golive_site.conf 後填值。填好的檔含內部 IP／帳號／community，**不可放進任何 git repo**（.gitignore 已排除）。
 #   格式就是 bash：變數="值"；陣列一行一筆。改完可用 bash -n golive_site.conf 檢查語法。
 # ============================================================
@@ -26,6 +26,7 @@ SITE_MAP=(
 # ---- 其他內部值 ---------------------------------------------------------
 SMTP_SERVER="<填入>"          # 1.21  postfix relayhost（OneNote MAIL SERVER 頁）
 SNMP_COMMUNITY="<填入>"       # 1.10  SNMP rocommunity（SOP STEP 11）
+# GOLIVE_ENV="PROD"            # 正式 PROD／測試 UAT；不設就每次執行時問（也可用 -e 指定）
 SYS_ACCOUNT="<填入>"           # 1.17  系統管理帳號（SOP STEP 15）
 SYS_UID="<填入>"                 # 1.17
 SYS_GID="<填入>"                 # 1.17

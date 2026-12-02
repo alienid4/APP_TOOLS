@@ -1,10 +1,13 @@
 #!/bin/bash
 # ============================================================
-# 伺服器上線前檢查 v1.4（測試版）
+# 伺服器上線前檢查 v1.6（測試版）
 #   v1.1 2026-12-02：內部值移到 golive_site.conf、加 chrony maxdistance、防毒認不到改 WARN
 #   v1.2 2026-12-02：依 Antigravity 檢核修 SELinux/TLS/FCB/sshd 誤判、/tmp 與 conf 權限、community 遮罩、選單 F3
 #   v1.3 2026-12-02：加 HTML 報告
 #   v1.4 2026-12-02：項次改成跟公司檢查表一樣（1 基本設定…7 其他）；報告每項「##項次 名稱」＋一行一個指令
+#   v1.6 2026-12-02：加環境（-e PROD|UAT，沒給就問；golive_site.conf 可設 GOLIVE_ENV）：測試機 4 WhatsUp、5.4 ArcSight 判 N/A；1.17 正式機 sysinfra 不可有 sudo、測試機可以
+#   v1.5 2026-12-02：加 --fix（-F）＝檢查→備份→自動套用可自動的修正→再檢查出最終報告；2.6 chrony、2.7 排程改可自動
+#   v1.4.2 2026-12-02：2.8 沒報告建議照排程同一行手動跑一次；1.19 不算 Satellite foreman-proxy 金鑰、註解去重；3.3 沒裝 openssl 時，有服務監聽 TLS port 就 WARN（沒測到≠不適用），沒服務才 N/A
 #   v1.4.1 2026-12-02：1.16 改看 subscription-manager status（註冊是一次性、不查排程）；2.7 查 fcbrhel.sh＋root crontab 排程＋/root/cronjob/logs
 #   依據 1：公司「伺服器上線前檢查表」Linux 欄
 #   依據 2：主機組「[SOP]新機安裝步驟」（2026-04-21 版 STEP 01~23）
@@ -19,9 +22,9 @@
 #   4. GoLive_Report_<host>_<date>.html — 同上內容的網頁版（版面比照 SOP 附錄 C 勾選表，可排序、點開看指令輸出）
 #   5. GoLive_<host>_<date>.tar.gz
 #
-# 用法：sudo bash golive_check_linux_v1.sh        進選單（1-7 勾選、↑↓ 移動、Enter 執行、R 全部、F3/q 離開）
-#       sudo bash golive_check_linux_v1.sh -a     全部執行
-#       sudo bash golive_check_linux_v1.sh -c 13  只跑 1、3 區
+# 用法：sudo bash golive_check_linux_v1.6.sh        進選單（1-7 勾選、↑↓ 移動、Enter 執行、R 全部、F3/q 離開）
+#       sudo bash golive_check_linux_v1.6.sh -a     全部執行
+#       sudo bash golive_check_linux_v1.6.sh -c 13  只跑 1、3 區
 # ============================================================
 
 # 不用 set -o pipefail：本腳本大量 `cmd | grep -q`，pipefail 會因 SIGPIPE 間歇誤判（v1.2 拿掉）
@@ -211,6 +214,7 @@ dns_site_of() {   # 目前 DNS 清單 → 完整包含哪一地的 DNS
 #   檢查表沒有、但 SOP 要求的項目，接在該區最後面，說明加「（補充）」。
 # ============================================================
 na_item()     { rpt_item "$1" "$2"; echo "（檢查表 Linux 欄 N/A：$3）" >> "$RPT"; done_item "$1" "$2" NA "$3" "N/A" ""; }
+env_na()      { rpt_item "$1" "$2"; echo "（測試環境不需要）" >> "$RPT"; done_item "$1" "$2" NA "測試環境不需要" "N/A" ""; }
 manual_item() { rpt_item "$1" "$2"; echo "（人工確認：$3）" >> "$RPT"; done_item "$1" "$2" INFO "$3" "人工確認" ""; }
 
 # ============================================================
@@ -390,6 +394,13 @@ else
     else
         done_item "1.17" "$SYS_ACCOUNT 帳號（補充）" FAIL "uid=$U gid=$G" "uid/gid $SYS_UID" "# UID/GID 不符，人工處理（會影響檔案擁有者）"
     fi
+    SP=""
+    id -nG "$SYS_ACCOUNT" 2>/dev/null | grep -Eqw 'sudo|wheel|admin|root' && SP+="群組 "
+    if command -v sudo >/dev/null; then sudo -n -l -U "$SYS_ACCOUNT" 2>/dev/null | grep -Eq '^\s+\((ALL|root)[^)]*\)' && SP+="sudoers "
+    else conf_lines /etc/sudoers /etc/sudoers.d/* | grep -Eq "^\s*$SYS_ACCOUNT\s+\S+\s*=\s*\((ALL|root)" && SP+="sudoers "; fi
+    if [[ $GOLIVE_ENV == UAT ]]; then done_item "1.17" "$SYS_ACCOUNT 提權（測試機可以）" INFO "${SP:+可 sudo（$SP）}${SP:-不能 sudo}" "測試機可 sudo" ""
+    elif [[ -n $SP ]]; then done_item "1.17" "$SYS_ACCOUNT 不可提權（正式機）" FAIL "可 sudo（$SP）" "不能 sudo" "# 正式機 $SYS_ACCOUNT 不可提權：移出 wheel/sudo 群組（gpasswd -d $SYS_ACCOUNT wheel），並刪 /etc/sudoers.d 裡它的設定（visudo 檢查）"
+    else done_item "1.17" "$SYS_ACCOUNT 不可提權（正式機）" PASS "不能 sudo" "不能 sudo" ""; fi
 fi
 
 rpt_item "1.18" "SUID shell（補充，SOP STEP 16）"; rpt_cmd "ls -l ${SUID_SHELL@Q}"
@@ -399,10 +410,15 @@ else done_item "1.18" "SUID shell（補充）" INFO "$SUID_SHELL 不存在" "依
 
 rpt_item "1.19" "管理主機 SSH 金鑰（補充）"; rpt_cmd "awk '{print \$1, \$NF}' /root/.ssh/authorized_keys"
 KEYRE='(^|[ ,"])(ssh-(rsa|ed25519|dss)|ecdsa-sha2-[a-z0-9-]+|sk-[a-z0-9@.-]+) AAAA'   # 含 from=/command= 前綴
-NK=$(grep -Ev '^\s*#' /root/.ssh/authorized_keys 2>/dev/null | grep -Eo "(ssh-|ecdsa-|sk-)[^ ]+ AAAA[^ ]+" | sort -u | wc -l); NK=${NK:-0}   # 同一把重複貼只算一次
-CMT=$(grep -Ev '^\s*#' /root/.ssh/authorized_keys 2>/dev/null | grep -E "$KEYRE" | awk '{print $NF}' | xargs)
-if [[ $NK -ge $SSH_KEY_MIN ]]; then done_item "1.19" "管理主機 SSH 金鑰（補充）" PASS "$NK 把: $CMT" ">= $SSH_KEY_MIN 把" ""
-else done_item "1.19" "管理主機 SSH 金鑰（補充）" FAIL "$NK 把: ${CMT:-無}" ">= $SSH_KEY_MIN 把" "# 從 $MGMT_HOSTS 各執行 ssh-copy-id root@<本機>"; fi
+AK=$(grep -Ev '^\s*#' /root/.ssh/authorized_keys 2>/dev/null | grep -E "$KEYRE")
+SATK=$(grep -c 'foreman-proxy@' <<<"$AK")   # Satellite remote execution 金鑰，不是管理主機的，不算
+AK=$(grep -v 'foreman-proxy@' <<<"$AK")
+NK=$(grep -Eo "(ssh-|ecdsa-|sk-)[^ ]+ AAAA[^ ]+" <<<"$AK" | sort -u | wc -l); NK=${NK:-0}   # 同一把重複貼只算一次
+CMT=$(awk 'NF{print $NF}' <<<"$AK" | sort -u | xargs)
+SATN=""; [[ $SATK -gt 0 ]] && SATN="（另有 Satellite foreman-proxy 金鑰 $SATK 行，不算）"
+echo "管理主機金鑰 $NK 把：${CMT:-無} $SATN" >> "$RPT"
+if [[ $NK -ge $SSH_KEY_MIN ]]; then done_item "1.19" "管理主機 SSH 金鑰（補充）" PASS "$NK 把: $CMT$SATN" ">= $SSH_KEY_MIN 把" ""
+else done_item "1.19" "管理主機 SSH 金鑰（補充）" FAIL "$NK 把: ${CMT:-無}$SATN" ">= $SSH_KEY_MIN 把" "# 從 $MGMT_HOSTS 各執行 ssh-copy-id root@<本機>"; fi
 
 rpt_item "1.20" "其他必裝套件（補充，SOP STEP 08、23）"; MISS=""
 for p in $PKGS; do [[ $p == telnet || $p == ftp ]] && continue; pkg_ok "$p" || MISS+="$p "; done
@@ -459,7 +475,7 @@ if ! svc_active "$CHRONY_SVC"; then
 elif conf_lines $CHRONY_ALL | awk -v s="$NTP_SERVER" '($1=="server"||$1=="pool") && $2==s{f=1} END{exit !f}'; then
     done_item "2.6" "chrony 校時" PASS "指向 $NTP_SERVER" "$NTP_SERVER" ""
 else
-    done_item "2.6" "chrony 校時" FAIL "未指向 $NTP_SERVER" "$NTP_SERVER" "# 照 SOP STEP 10 在 $CHRONY_CONF 加 pool $NTP_SERVER iburst 後重啟"
+    done_item "2.6" "chrony 校時" FAIL "未指向 $NTP_SERVER" "$NTP_SERVER" "sed -ri 's/^(pool|server)[[:space:]]/#&/' $CHRONY_CONF && echo 'pool $NTP_SERVER iburst' >> $CHRONY_CONF && systemctl restart $CHRONY_SVC"
 fi
 TZ_NOW=$(timedatectl show -p Timezone --value 2>/dev/null)
 if [[ $TZ_NOW == "$TIMEZONE" ]]; then done_item "2.6" "時區" PASS "$TZ_NOW" "$TIMEZONE" ""
@@ -479,7 +495,7 @@ if [[ $OS_FAMILY == deb ]] && [[ ! -d /opt/fcb ]]; then
 elif [[ ! -f /opt/fcb/fcbrhel.sh ]]; then
     done_item "2.7" "FCB 排程（補充）" FAIL "沒有 /opt/fcb/fcbrhel.sh" "腳本在＋有排程＋log 目錄" "# 照 SOP STEP 22 解 fcb.tgz 到 /opt，再補 crontab：$FCB_CRON"
 elif ! root_cron_has fcbrhel.sh; then
-    done_item "2.7" "FCB 排程（補充）" FAIL "crontab -l 沒有 fcbrhel.sh 排程" "腳本在＋有排程＋log 目錄" "# crontab -e 補這行：$FCB_CRON"
+    done_item "2.7" "FCB 排程（補充）" FAIL "crontab -l 沒有 fcbrhel.sh 排程" "腳本在＋有排程＋log 目錄" "mkdir -p /root/cronjob/logs && (crontab -l 2>/dev/null; echo '$FCB_CRON') | crontab -"
 elif [[ ! -d /root/cronjob/logs ]]; then
     done_item "2.7" "FCB 排程（補充）" FAIL "沒有 /root/cronjob/logs（排程跑不起來）" "腳本在＋有排程＋log 目錄" "mkdir -p /root/cronjob/logs"
 else
@@ -491,7 +507,7 @@ FCB_LATEST=$(ls -t $FCB_REPORT_GLOB 2>/dev/null | head -1)
 if [[ -z $FCB_LATEST ]]; then
     echo "（找不到 FCB 報告：$FCB_REPORT_GLOB）" >> "$RPT"
     if [[ $OS_FAMILY == deb ]]; then done_item "2.8" "FCB 報告（補充）" WARN "Debian 系無 FCB 報告，2.1 密碼/鎖定請人工確認" "人工確認" ""
-    else done_item "2.8" "FCB 報告（補充）" FAIL "找不到 FCB 報告" "有報告且 0 筆 Non" "sh /opt/fcb/fcbrhel.sh"; fi
+    else done_item "2.8" "FCB 報告（補充）" FAIL "找不到 FCB 報告（新機不用等排程，先手動跑一次）" "有報告且 0 筆 Non" "[ -f /opt/fcb/fcbrhel.sh ] && mkdir -p /root/cronjob/logs && /usr/bin/flock -w 0 /root/cronjob/logs/fcbrhel.lock sh /opt/fcb/fcbrhel.sh > /root/cronjob/logs/fcbrhel.log 2>&1"; fi
 else
     AGE=$(( ( $(date +%s) - $(stat -c %Y "$FCB_LATEST") ) / 86400 ))
     # 【未查證】FCB 報告格式：排除「Non-Compliant: 數字」這類摘要行，只數單項列
@@ -501,7 +517,7 @@ else
     if [[ $NON -gt 0 ]]; then
         done_item "2.8" "FCB 報告（補充）" FAIL "Non=$NON 筆（報告 $AGE 天前）" "Non=0" "# 見 $FCB_LATEST 的 Non-Compliant 項，照 SOP「修復強化」處理"
     elif [[ $AGE -gt $FCB_MAX_AGE_DAYS ]]; then
-        done_item "2.8" "FCB 報告（補充）" WARN "報告 $AGE 天前, Non=0" "$FCB_MAX_AGE_DAYS 天內" "sh /opt/fcb/fcbrhel.sh  # 重跑取得新報告"
+        done_item "2.8" "FCB 報告（補充）" WARN "報告 $AGE 天前, Non=0" "$FCB_MAX_AGE_DAYS 天內" "/usr/bin/flock -w 0 /root/cronjob/logs/fcbrhel.lock sh /opt/fcb/fcbrhel.sh > /root/cronjob/logs/fcbrhel.log 2>&1  # 重跑取得新報告"
     else
         done_item "2.8" "FCB 報告（補充）" PASS "$AGE 天前, Non=0" "Non=0" ""
     fi
@@ -546,7 +562,10 @@ if command -v openssl >/dev/null; then
 fi
 [[ -z $TESTED ]] && echo "（$TLS_PORTS 沒有服務監聽，未測）" >> "$RPT"
 CP=$(update-crypto-policies --show 2>/dev/null)
-if ! command -v openssl >/dev/null; then done_item "3.3" "TLS1.0/1.1 停用" NA "未裝 openssl，無法測" "TLS1.2+" ""
+if ! command -v openssl >/dev/null; then
+    LP=""; for p in $TLS_PORTS; do ss -Htln 2>/dev/null | awk -v p=":$p" '$4 ~ p"$" {f=1} END{exit !f}' && LP+="$p "; done
+    if [[ -n $LP ]]; then done_item "3.3" "TLS1.0/1.1 停用" WARN "port ${LP}有服務，但未裝 openssl 沒測到，以弱掃為準" "TLS1.2+" "# dnf install -y openssl 後重跑本項，或看弱掃報告"
+    else done_item "3.3" "TLS1.0/1.1 停用" NA "${TLS_PORTS} 沒有服務監聽（未裝 openssl）" "TLS1.2+" ""; fi
 elif [[ -z $TESTED ]]; then done_item "3.3" "TLS1.0/1.1 停用" NA "${TLS_PORTS} 沒有服務監聽" "TLS1.2+" ""
 elif [[ -n $OLD ]]; then done_item "3.3" "TLS1.0/1.1 停用" FAIL "$OLD" "TLS1.2+" "# 調整該服務 ssl_protocols / SSLProtocol"
 elif [[ -n $CP && $CP != LEGACY ]]; then done_item "3.3" "TLS1.0/1.1 停用" WARN "port $TESTED 本機測不到舊版，但本機 crypto-policy=$CP 可能擋住測試端，以弱掃為準" "TLS1.2+" ""
@@ -570,11 +589,19 @@ na_item "3.6" "Print spooler 服務停用" "Windows 項目"
 # ============================================================
 chk_4() {
 cat_header "4 WhatsUP"
-manual_item "4.1" "新增裝置（顯示名稱：IP+用途）" "請到 WhatsUp 確認"
-manual_item "4.2" "PING(Default)＋動作政策" "請到 WhatsUp 確認"
-manual_item "4.3" "CPU／Memory 效能圖是否顯示" "請到 WhatsUp 確認"
-manual_item "4.4" "校時服務狀態／動作政策(不需)" "請到 WhatsUp 確認"
-manual_item "4.5" "防毒服務狀態／動作政策(不需)" "請到 WhatsUp 確認"
+if [[ $GOLIVE_ENV == UAT ]]; then
+    env_na "4.1" "新增裝置（顯示名稱：IP+用途）"
+    env_na "4.2" "PING(Default)＋動作政策"
+    env_na "4.3" "CPU／Memory 效能圖是否顯示"
+    env_na "4.4" "校時服務狀態／動作政策(不需)"
+    env_na "4.5" "防毒服務狀態／動作政策(不需)"
+else
+    manual_item "4.1" "新增裝置（顯示名稱：IP+用途）" "請到 WhatsUp 確認"
+    manual_item "4.2" "PING(Default)＋動作政策" "請到 WhatsUp 確認"
+    manual_item "4.3" "CPU／Memory 效能圖是否顯示" "請到 WhatsUp 確認"
+    manual_item "4.4" "校時服務狀態／動作政策(不需)" "請到 WhatsUp 確認"
+    manual_item "4.5" "防毒服務狀態／動作政策(不需)" "請到 WhatsUp 確認"
+fi
 }
 
 # ============================================================
@@ -586,6 +613,7 @@ na_item "5.1" "確認 .NET 4.5+ 安裝完成" "Windows 項目"
 na_item "5.2" "啟用 SMBv2／SMBv3" "Windows 項目"
 na_item "5.3" "確認服務 RPC 啟用" "Windows 項目"
 
+if [[ $GOLIVE_ENV == UAT ]]; then env_na "5.4" "Arcsight 設定（僅正式環境）"; else
 rpt_item "5.4" "Arcsight 設定（僅正式環境）"; rpt_cmd "conf_lines /etc/rsyslog.conf /etc/rsyslog.d/*.conf | grep -E '@|omfwd'" "systemctl is-active rsyslog"
 # 舊語法 *.* @ip:514 與新語法 action(type="omfwd" target="ip") 都認；目標取出後精確比對
 FWD=$(conf_lines /etc/rsyslog.conf /etc/rsyslog.d/*.conf | grep -Eo '@@?[0-9.]+(:[0-9]+)?|target="[0-9.]+"' \
@@ -599,6 +627,7 @@ elif [[ -n $SITE_ARC ]]; then done_item "5.4" "syslog 轉送（${SITE_NAME}）" 
 elif [[ -n $HIT ]]; then done_item "5.4" "syslog 轉送（機房未知）" WARN "轉送到 $HIT" "依機房擇一" ""
 else done_item "5.4" "syslog 轉送（機房未知）" FAIL "${FWD:-無轉送}" "$ALL_ARC 擇一" "# 依機房在 /etc/rsyslog.conf 加 *.* @<ArcSight>:514"; fi
 done_item "5.4" "主機表註記" INFO "請到 ArcSight 主機表確認已註記" "人工確認" ""
+fi
 
 na_item "5.5" "DMZ 主機本機帳密＋Event Log Readers" "Windows 項目"
 }
@@ -719,17 +748,18 @@ pre{background:#1e2420;color:#dfe8e2;padding:10px;border-radius:4px;overflow:aut
 </style>
 H1
     echo "<title>上線前檢查報告 $(h_esc "$HOST") $(h_esc "$DATE")</title></head><body>"
-    echo "<header><h1>伺服器上線前檢查報告</h1><div class=\"sub\">依公司「伺服器上線前檢查表」Linux 欄＋主機組新機安裝 SOP｜檢查工具 v1.4（只讀）｜項次與公司檢查表相同（1 基本設定…7 其他；Linux 欄 N/A 的列照樣佔號；「補充」為檢查表外的 SOP 項目）</div></header>"
+    echo "<header><h1>伺服器上線前檢查報告</h1><div class=\"sub\">依公司「伺服器上線前檢查表」Linux 欄＋主機組新機安裝 SOP｜檢查工具 v1.6｜項次與公司檢查表相同（1 基本設定…7 其他；Linux 欄 N/A 的列照樣佔號；「補充」為檢查表外的 SOP 項目）</div></header>"
     echo '<nav><button data-p="p1" class="on">1 結論</button><button data-p="p2">2 勾選表</button><button data-p="p3">3 修正建議</button><button data-p="p4">4 指令紀錄</button></nav><main>'
     echo '<section id="p1" class="panel on"><div class="info">'
     echo "<div><b>主機名</b>$(h_esc "$HOST")</div><div><b>IP</b>$(h_esc "${ip_now:--}")</div><div><b>機房</b>$(h_esc "${SITE_NAME:-未知（新網段請問網路組）}")</div>"
-    echo "<div><b>OS</b>$(h_esc "$OS_NAME")</div><div><b>檢查時間</b>$(date '+%F %T')</div><div><b>執行帳號</b>$(h_esc "${SUDO_USER:-root}")</div></div>"
+    echo "<div><b>環境</b>$( [[ $GOLIVE_ENV == UAT ]] && echo 測試（UAT） || echo 正式（PROD） )</div><div><b>OS</b>$(h_esc "$OS_NAME")</div><div><b>檢查時間</b>$(date '+%F %T')</div><div><b>執行帳號</b>$(h_esc "${SUDO_USER:-root}")</div></div>"
     echo '<div id="verdict"></div><div class="cards" id="cards"></div>'
     echo '<h3>要處理的項目（FAIL／WARN）　<a href="#" id="seeall" style="font-size:14px;font-weight:normal">看全部檢查項目 →</a></h3><ol class="list" id="todo"></ol>'
     echo '<p class="note">修正方法見「修正建議」分頁與 SOP；修完重跑一次，全部 PASS 或 N/A 後將本報告附於上線申請單送簽。INFO 為僅收集或需人工確認之項目。</p>'
+    if [[ -s ${FIXLOG:-} ]]; then echo '<h3>本次自動設定紀錄（上面的結果是設定後再檢查的）</h3><pre style="white-space:pre-wrap;background:#f6f6f6;padding:10px;border:1px solid #ddd">'; h_esc "$(cat "$FIXLOG")"; echo '</pre>'; fi
     echo '<div class="sign"><div>檢查人：</div><div>日期：</div><div>主管簽核：</div><div>日期：</div></div></section>'
     echo '<section id="p2" class="panel"><div class="filters" id="flt"></div><table id="tb"><thead><tr><th data-k="n">#</th><th data-k="id">項次</th><th data-k="cat">檢查表區</th><th data-k="desc">檢查項目</th><th data-k="st">結果</th><th data-k="val">現行值</th><th data-k="exp">合格標準</th></tr></thead><tbody></tbody></table><p class="note">點欄位標題排序（再點反向）；點任一列展開該項的檢查指令與輸出。# 為固定編號，排序後不變。</p></section>'
-    echo '<section id="p3" class="panel"><div id="fixes"></div><p class="note">以下僅為建議，腳本不會自動修改。逐條確認不影響 AP、先備份設定檔再執行。</p></section>'
+    echo '<section id="p3" class="panel"><div id="fixes"></div><p class="note">以下僅為建議（用 -F／選單 A 執行時，白名單項目已自動設定，紀錄見「結論」頁）。逐條確認不影響 AP、先備份設定檔再執行。</p></section>'
     echo '<section id="p4" class="panel"><p class="note">檢查時實際執行的指令與輸出（SNMP community 已遮罩）。</p><pre id="rawshow"></pre></section></main>'
     echo '<ol id="cats">'
     for i in "${!MENU_NAME[@]}"; do echo "<li>$(h_esc "${MENU_NAME[$i]}")</li>"; done
@@ -804,16 +834,73 @@ run_selected() {   # $1 = 以空白分隔的區編號，例 "1 3 7"
     REV="$OUT_DIR/GoLive_Review_${HOST}_${DATE}.txt"
     FIX="$OUT_DIR/GoLive_Fix_${HOST}_${DATE}.sh"
     HTML="$OUT_DIR/GoLive_Report_${HOST}_${DATE}.html"
-    { echo "伺服器上線前檢查 v1.4 — ${HOST} — $(date '+%F %T')"; echo "OS: ${OS_NAME} (family=${OS_FAMILY})"
-      echo "執行項目：$1"; } > "$RPT"
+    { echo "伺服器上線前檢查 v1.6 — ${HOST} — $(date '+%F %T')"; echo "OS: ${OS_NAME} (family=${OS_FAMILY})"
+      echo "環境：$( [[ $GOLIVE_ENV == UAT ]] && echo 測試（UAT） || echo 正式（PROD） )"; echo "執行項目：$1"; } > "$RPT"
+    if [[ -s ${FIXLOG:-} ]]; then { echo; echo "==================== 本次自動設定紀錄（以下檢查結果是設定後的）===================="; cat "$FIXLOG"; echo; } >> "$RPT"; fi
     resolve_site
-    echo -e "\n${C_B}伺服器上線前檢查 v1.4（只讀）${C_0}  ${HOST}  ${OS_NAME}  [${OS_FAMILY}]"
+    echo -e "\n${C_B}伺服器上線前檢查 v1.6${C_0}  ${HOST}  ${OS_NAME}  [${OS_FAMILY}]"
     if [[ $HAS_SYSTEMD == 0 ]]; then
         rpt_item "0.1" "systemd"
         done_item "0.1" "systemd 環境" WARN "沒有 systemd，服務類判定（防火牆/自動更新/各服務）不可靠" "systemd" ""
     fi
     local n; for n in $1; do "chk_$n"; done
     write_outputs
+}
+
+# ============================================================
+# --fix：第一次檢查 → 備份 → 自動套用「白名單」項次的修正 → 第二次檢查出最終報告
+#   只自動做 AUTO_ALLOW 裡的項次；其他（防火牆、SELinux、帳號、密碼、金鑰、sudo…）一律列為人工
+#   建議字串是 # 開頭或含「人工」的也不做。每項 timeout 30 分、stdin 關閉，不會卡在互動提示
+# ============================================================
+AUTO_ALLOW=" 1.10 1.11 1.15 1.20 2.2 2.6 2.7 2.8 5.4 "
+run_fix() {   # $1 = yes 不問；回傳＝自動設定失敗的項數
+    local all; all=$(seq -s' ' 1 ${#MENU_KEYS[@]})
+    if [[ $1 != yes ]] && ! { : </dev/tty; } 2>/dev/null; then echo "沒有終端機可確認，要自動設定請加 -y"; return 2; fi
+    local WD; WD=$(mktemp -d /tmp/golive_fix_XXXX) || return 2; chmod 700 "$WD"
+    trap 'rm -rf "$WD"' RETURN
+    echo -e "\n${C_B}【1/3】第一次檢查（設定前）${C_0}"; run_selected "$all" >/dev/null
+    local first_dir=$OUT_DIR
+    local i cmd seen="" todo=() ids=() manual=()
+    for i in "${!R_ID[@]}"; do
+        [[ ${R_ST[$i]} == FAIL || ${R_ST[$i]} == WARN ]] || continue
+        cmd=${R_FIX[$i]}
+        if [[ -z $cmd || $cmd =~ ^[[:space:]]*# || $cmd == *人工* || $AUTO_ALLOW != *" ${R_ID[$i]} "* ]]; then
+            manual+=("${R_ID[$i]} ${R_DESC[$i]}：${R_VAL[$i]}"); continue; fi
+        [[ $seen == *"<$cmd>"* ]] && continue; seen+="<$cmd>"
+        todo+=("$cmd"); ids+=("${R_ID[$i]} ${R_DESC[$i]}")
+    done
+    echo -e "設定前：FAIL $CNT_FAIL／WARN $CNT_WARN；可自動設定 ${#todo[@]} 項、要人工 ${#manual[@]} 項（設定前報告：$first_dir）"
+    for i in "${!todo[@]}"; do echo "  [$((i+1))] ${ids[$i]}"; echo "      ${todo[$i]}"; done
+    if (( ${#todo[@]} == 0 )); then echo "沒有可自動設定的項目，報告就是上面那份。"; return 0; fi
+    if [[ $1 != yes ]]; then
+        local ans; read -r -p "以上 ${#todo[@]} 項會改這台的設定（請確認已有 VM snapshot），要執行嗎？(y/N) " ans </dev/tty || ans=n
+        [[ $ans == y || $ans == Y ]] || { echo "不設定。報告就是上面那份：$first_dir"; return 0; }
+    fi
+    FIXLOG="$WD/fixlog"; : > "$FIXLOG"
+    local BK="/root/golive_backup_$(date +%Y%m%d_%H%M%S)" f
+    mkdir -p "$BK" && chmod 700 "$BK" || { echo "建不了備份資料夾 $BK，中止，什麼都沒改"; return 2; }
+    for f in "$CHRONY_CONF" /etc/chrony.d /etc/rsyslog.conf /etc/rsyslog.d "$SNMP_CONF" "$BASHRC" /etc/apt/apt.conf.d; do
+        [[ -e $f ]] || continue
+        cp -a --parents "$f" "$BK/" || { echo "備份 $f 失敗（磁碟滿？），中止，什麼都沒改"; return 2; }
+    done
+    crontab -l -u root > "$BK/crontab.root" 2>/dev/null || : > "$BK/crontab.root"
+    echo -e "\n${C_B}【2/3】自動設定${C_0}（設定檔已備份到 $BK）"
+    { echo "設定前報告：$first_dir"; echo "設定前備份：$BK"
+      echo "還原方式：cp -a $BK/etc/. /etc/ ； crontab $BK/crontab.root ； 再重啟 chronyd/rsyslog/snmpd"; echo; } >> "$FIXLOG"
+    local rc nf=0
+    for i in "${!todo[@]}"; do
+        echo -e "  ${C_C}▶${C_0} ${ids[$i]}"
+        rc=0; timeout 1800 bash -c "${todo[$i]}" </dev/null >"$WD/out" 2>&1 || rc=$?
+        if (( rc == 0 )); then echo -e "    ${C_G}完成${C_0}"; else echo -e "    ${C_R}失敗 rc=$rc${C_0}"; ((nf++)); fi
+        { echo "[$( ((rc==0)) && echo 完成 || echo "失敗 rc=$rc")] ${ids[$i]}"; echo "  # ${todo[$i]}"
+          [[ -s $WD/out ]] && tail -n 20 "$WD/out" | sed 's/^/    /'; } >> "$FIXLOG"
+    done
+    if (( ${#manual[@]} > 0 )); then { echo; echo "要人工處理（本工具不自動改）："; printf '  - %s\n' "${manual[@]}"; } >> "$FIXLOG"; fi
+    echo -e "\n${C_B}【3/3】設定後再檢查（最終報告）${C_0}"
+    run_selected "$all"
+    FIXLOG=""
+    echo -e "自動設定：完成 $(( ${#todo[@]} - nf )) 項、失敗 $nf 項；要人工 ${#manual[@]} 項（清單在報告最上面）"
+    return $nf
 }
 
 letters_to_nums() {  # "137" → "1 3 7"
@@ -828,7 +915,7 @@ letters_to_nums() {  # "137" → "1 3 7"
 draw_menu() {
     local i mark ptr
     printf '\033[H\033[2J'
-    echo -e "${C_B} 伺服器上線前檢查 v1.4${C_0}   主機 ${HOST}   ${OS_NAME} [${OS_FAMILY}]"
+    echo -e "${C_B} 伺服器上線前檢查 v1.6${C_0}   主機 ${HOST}   ${OS_NAME} [${OS_FAMILY}]"
     echo " ──────────────────────────────────────────────"
     for i in "${!MENU_KEYS[@]}"; do
         [[ ${SEL[$i]} == 1 ]] && mark="${C_G}[x]${C_0}" || mark="[ ]"
@@ -894,14 +981,32 @@ menu_loop() {
 # ============================================================
 # 主程式：無參數＝選單；-a 全部；-c ACJ 指定項目
 # ============================================================
+# -e PROD|UAT 可放任何位置；沒給就看 golive_site.conf 的 GOLIVE_ENV；再沒有就問（沒終端機＝當正式機，最嚴）
+GOLIVE_ENV=${GOLIVE_ENV:-}; _A=()
+while (($#)); do case $1 in -e|--env) GOLIVE_ENV=$2; shift 2 || shift;; *) _A+=("$1"); shift;; esac; done
+set -- "${_A[@]}"
+GOLIVE_ENV=${GOLIVE_ENV^^}
+if [[ $1 != -h && $1 != --help ]]; then
+    if [[ -z $GOLIVE_ENV ]] && { : </dev/tty; } 2>/dev/null; then
+        read -r -p "這台是 1) 正式機 PROD  2) 測試機 UAT ？[1/2] " _e </dev/tty
+        case $_e in 2|u|U|uat|UAT) GOLIVE_ENV=UAT;; 1|p|P|prod|PROD) GOLIVE_ENV=PROD;; *) echo "請輸入 1 或 2"; exit 1;; esac
+    fi
+    [[ -z $GOLIVE_ENV ]] && { GOLIVE_ENV=PROD; echo "沒指定環境，以正式機（最嚴）檢查；測試機請加 -e UAT"; }
+    [[ $GOLIVE_ENV == PROD || $GOLIVE_ENV == UAT ]] || { echo "環境只能是 PROD 或 UAT（收到 $GOLIVE_ENV）"; exit 1; }
+fi
 case "$1" in
     -a|--all) run_selected "$(seq -s' ' 1 ${#MENU_KEYS[@]})" ;;
+    -F|--fix) [[ $EUID -eq 0 ]] || { echo "--fix 要 root"; exit 1; }
+              case "$2" in -y|--yes) Y=yes;; "") Y="";; *) echo "未知參數 $2（-F 只接受 -y）"; exit 1;; esac
+              run_fix "$Y"; exit $? ;;
     -c)       P=$(letters_to_nums "$2")
               if [[ -z $P ]]; then echo "用法：$0 -c 137（數字 1-7）"; exit 1; fi
               run_selected "$P" ;;
     -h|--help) echo "用法：$0          進選單"
                echo "      $0 -a       全部執行"
                echo "      $0 -c 137   只跑 1、3、7 區"
+               echo "      $0 -F [-y]  檢查→備份→自動設定→再檢查出最終報告（-y 不問）"
+               echo "      加 -e PROD 或 -e UAT 指定正式／測試機（不加會問）；測試機 WhatsUp、ArcSight 不需要，$SYS_ACCOUNT 可 sudo"
                for i in "${!MENU_KEYS[@]}"; do echo "        ${MENU_KEYS[$i]}  ${MENU_NAME[$i]}"; done ;;
     "")       if [[ -t 0 ]]; then menu_loop; else run_selected "$(seq -s' ' 1 ${#MENU_KEYS[@]})"; fi ;;
     *)        echo "未知參數 $1，用 -h 看用法"; exit 1 ;;

@@ -1,13 +1,14 @@
 #!/bin/bash
 # =============================================================================
-# LINUX_init_menu.sh  v1.1  2026-12-02
+# LINUX_init_menu_v1.2.sh  2026-12-02
 # 新機初始化選單（一問一答）：
-#   1) 設定 IP（nmcli）   2) 設定 hostname   3) 建 VG / LV（呼叫 LINUX_init_vgcreate.sh）
-#   4) 上線前檢查（golive_check_linux_v1.sh） 5) 看目前狀態   0) 離開
+#   1) 設定 IP（nmcli）   2) 設定 hostname   3) 建 VG / LV（呼叫 LINUX_init_vgcreate_v*.sh）
+#   4) 上線前檢查（golive_check_linux_v*.sh） 5) 看目前狀態   A) 全部（自動設定→檢查→報告）  0) 離開
 # 每一步都有預設值；變更前先列出要執行的指令，輸入 y 才做；紀錄寫 /var/log/LINUX_init_menu.log
-# 用法：sudo bash LINUX_init_menu.sh
+# 用法：sudo bash LINUX_init_menu_v1.2.sh
 # 注意：改 IP 會讓用舊 IP 連進來的 SSH 斷線，建議在 vCenter 主控台（Web Console）做。
 # 只支援 NetworkManager 管理的一般乙太網卡（VM 單一 vmxnet3；VLAN 在 vSphere 埠群組做）。
+# v1.2 2026-12-02：檔名帶版號，子腳本自動挑同資料夾版號最大的；加 A) 全部＝golive_check -F（檢查→備份→自動設定→再檢查出報告）
 # v1.1：依 Antigravity 檢核修 13 點＋裁判 1 點（say 改 printf）（IP 衝突偵測一律做且分清「衝突／沒測成」、NM DAD、
 #       sudo 下也認得 SSH 連線、改完 60 秒沒確認自動還原、用 UUID 找連線設定、多 IP 警告、
 #       閘道可留空、DNS 空項目、前導 0、unmanaged、ping 綁網卡、hosts 檢查、子腳本權限）
@@ -315,16 +316,16 @@ safe_root_file() {   # 檔案/資料夾要是 root 擁有、不是符號連結�
     read -r own perm < <(stat -c '%U %a' "$p" 2>/dev/null) || return 1
     [[ $own == root ]] && (( (8#$perm & 8#022) == 0 ))
 }
-run_sub() {
-    local f="$SD/$1"
-    [[ -f $f ]] || { err "找不到 $f（請放在同一個資料夾）"; return 1; }
+run_sub() {   # $1 = 檔名開頭（例 golive_check_linux），找同資料夾 <開頭>_v*.sh 版號最大的那支
+    local f; f=$(ls -1 "$SD/$1"_v*.sh 2>/dev/null | sort -V | tail -1)
+    [[ -n $f && -f $f ]] || { err "找不到 $SD/$1_v*.sh（請放在同一個資料夾，檔名要帶版號）"; return 1; }
     if ! safe_root_file "$f" || ! safe_root_file "$SD"; then
         err "$f 或它的資料夾不是 root 專用（擁有者要 root、別人不能寫），為了安全不執行。可執行：chown root:root $f; chmod 700 $f"
         return 1
     fi
-    say "---- 執行 $1 ----"
-    local rc=0; bash "$f" || rc=$?
-    say "---- $1 結束（rc=$rc）----"
+    say "---- 執行 $(basename "$f") ----"
+    local rc=0; bash "$f" "${@:2}" || rc=$?
+    say "---- $(basename "$f") 結束（rc=$rc）----"
     return $rc
 }
 show_status() {
@@ -350,16 +351,18 @@ main() {
         echo "  3) 建 VG / LV（開機自動掛載）"
         echo "  4) 上線前檢查"
         echo "  5) 看目前狀態"
+        echo "  A) 上線前檢查＋自動修正 → 出報告（不含 1～3；會改設定，先確認有 snapshot）"
         echo "  0) 離開"
         local c; IFS= read -r -p "請選擇：" c || { echo; break; }
         case $(trim "$c") in
             1) set_ip; pause;;
             2) set_hostname; pause;;
-            3) run_sub LINUX_init_vgcreate.sh; pause;;
-            4) run_sub golive_check_linux_v1.sh; pause;;
+            3) run_sub LINUX_init_vgcreate; pause;;
+            4) run_sub golive_check_linux; pause;;
             5) show_status; pause;;
+            a|A) run_sub golive_check_linux -F; pause;;
             0|q|Q) break;;
-            *) echo "請輸入 0～5";;
+            *) echo "請輸入 0～5 或 A";;
         esac
     done
     echo "結束。紀錄檔：$LOG"
