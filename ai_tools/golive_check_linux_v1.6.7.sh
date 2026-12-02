@@ -1,6 +1,6 @@
 #!/bin/bash
 # ============================================================
-# 伺服器上線前檢查 v1.6.5（測試版）
+# 伺服器上線前檢查 v1.6.7（測試版）
 #   v1.1 2026-12-02：內部值移到 golive_site.conf、加 chrony maxdistance、防毒認不到改 WARN
 #   v1.2 2026-12-02：依 Antigravity 檢核修 SELinux/TLS/FCB/sshd 誤判、/tmp 與 conf 權限、community 遮罩、選單 F3
 #   v1.3 2026-12-02：加 HTML 報告
@@ -9,6 +9,8 @@
 #   v1.6.2 2026-12-02：conf_lines 加 -h（多檔 grep 會帶檔名前綴，2.6 chrony／maxdistance、sudoers 判斷全被誤判）；chrony 修正改 sed $a（檔尾沒換行也不黏行）；2.8 加找 /tmp/FCB_*.txt、Non 改數第 2 欄、列出沒過的項次與名稱
 #   v1.6.3 2026-12-02：-F 沒有可自動設定的項目、或回答不設定時，把第一次檢查的完整結果印出來（原本只印一行摘要，使用者以為沒全部檢查）
 #   v1.6.4 2026-12-02：使用者「檢查表沒有就別加，亂加反而出事」→ 1.17 拿掉 UID/GID 比對（只留正式機不可 sudo）、1.19 管理主機金鑰整項拿掉；設定檔不再必填 SYS_UID/SYS_GID/MGMT_HOSTS；1.17 可 sudo 時列出授權來源（群組＋sudoers 檔名:設定行，文字報告另附 sudo -l）
+#   v1.6.7 2026-12-03：HTML 加「6 FCB 強化」分頁（FCB 報告全部項目，每項展開「怎麼檢查／怎麼變更／怎麼驗證」，官方內容取自 TWGCB-01-012 參考檔 gcb_ref_rhel9.json，有放才顯示）；FCB 例外：候選寫在腳本、核准寫在 golive_site.conf（主機、OS 版本、簽核單號、核准人、到期日），核准＋另驗通過才不算不合格；FCB 報告要 root 擁有、非連結、7 天內；2.8／第 6 頁／結論共用同一份判定
+#   v1.6.6 2026-12-02：HTML 美化（大字裁定「可以上線／需確認／不可上線」、圓環＝自動檢核通過率（不含待人工與 N/A）、各區長條（點色塊依區＋狀態下鑽）、SOP 23 步格子帶符號、色盲與對比、A4 列印）；Windows 專用 12 項預設隱藏不算統計、可切換、勾選表下方列項次；文字報告不變
 #   v1.6.5 2026-12-02：HTML 加「SOP STEP 01～23」分頁（逐步對照新機 SOP，正式機／測試機要求分開、附本機證據）；新增 SOP 檢查：/etc/hosts 有本機 IP＋主機名、系統帳號有密碼＋不過期、login.defs 90/1/8、authselect、HISTSIZE、STEP 08/23 套件、repo 只列；1.21 postfix 已停（SOP STEP 14）算合格
 #   v1.6 2026-12-02：加環境（-e PROD|UAT，沒給就問；golive_site.conf 可設 GOLIVE_ENV）：測試機 4 WhatsUp、5.4 ArcSight 判 N/A；1.17 正式機 系統帳號 不可有 sudo、測試機可以
 #   v1.5 2026-12-02：加 --fix（-F）＝檢查→備份→自動套用可自動的修正→再檢查出最終報告；2.6 chrony、2.7 排程改可自動
@@ -27,9 +29,9 @@
 #   4. GoLive_Report_<host>_<date>.html — 同上內容的網頁版（版面比照 SOP 附錄 C 勾選表，可排序、點開看指令輸出）
 #   5. GoLive_<host>_<date>.tar.gz
 #
-# 用法：sudo bash golive_check_linux_v1.6.5.sh        進選單（1-7 勾選、↑↓ 移動、Enter 執行、R 全部、F3/q 離開）
-#       sudo bash golive_check_linux_v1.6.5.sh -a     全部執行
-#       sudo bash golive_check_linux_v1.6.5.sh -c 13  只跑 1、3 區
+# 用法：sudo bash golive_check_linux_v1.6.7.sh        進選單（1-7 勾選、↑↓ 移動、Enter 執行、R 全部、F3/q 離開）
+#       sudo bash golive_check_linux_v1.6.7.sh -a     全部執行
+#       sudo bash golive_check_linux_v1.6.7.sh -c 13  只跑 1、3 區
 # ============================================================
 
 # 不用 set -o pipefail：本腳本大量 `cmd | grep -q`，pipefail 會因 SIGPIPE 間歇誤判（v1.2 拿掉）
@@ -90,7 +92,51 @@ NTP_DEFAULT=$NTP_SERVER
 TIMEZONE="Asia/Taipei"                # 2.2  SOP STEP 10
 AP_ACCOUNTS=""                        # 5.4  AP 帳號；空白＝UID>=1000 且非系統帳號
 FCB_REPORT_GLOB="/tmp/FCB_*.txt /opt/fcb/FCB_*.txt /opt/fcb/*/FCB_*.txt /root/FCB_*.txt"  # 2026-12-02 測試機實查：fcbrhel.sh 把報告寫到 /tmp/FCB_<主機>_<IP>.txt
-FCB_MAX_AGE_DAYS=35                   # 10.2 FCB 報告最舊幾天內
+FCB_MAX_AGE_DAYS=7                    # 2.8 FCB 報告最舊幾天內（排程每週一、四跑；v1.6.7 由 35 改 7）
+# ---- FCB 例外（v1.6.7）----
+# 候選：寫在腳本裡（版本控管、可審）。格式「OS 版本正則|FCB 項次|理由|另驗函式」；另驗只能用下面白名單函式，不執行任意字串
+FCB_EXC_CAND=(
+    '^10(\.|$)|TWGCB-01-012-0144|RHEL 10 的 audit 套件沒有 /sbin/autrace（FCB 腳本找不到就判不過）；官方檢查指令本身帶 2>/dev/null，缺檔不算違規【待測試機驗證】|exc_audit_tools_root'
+)
+# 核准：放 golive_site.conf（公司內部、不進 git），一行一筆
+#   FCB_EXC_APPROVED=( 'FCB 項次|主機名(可用 * ?)|OS 版本正則|簽核單號|核准人|到期日 YYYY-MM-DD' )
+declare -p FCB_EXC_APPROVED &>/dev/null || FCB_EXC_APPROVED=()
+FCB_APPR_TXT=""; FCB_APPR_BAD=""
+fcb_approved() {   # $1=項次；命中且未過期、主機與 OS 版本都符合 → 0，並把說明放 FCB_APPR_TXT
+    local e id hg ov no who exp today; today=$(date +%F); FCB_APPR_TXT=""
+    for e in "${FCB_EXC_APPROVED[@]}"; do
+        IFS='|' read -r id hg ov no who exp <<<"$e"
+        [[ $id == "$1" ]] || continue
+        if [[ -z $hg || -z $ov || -z $no || -z $who || ! $exp =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then FCB_APPR_BAD+="$id(格式不全) "; continue; fi
+        [[ $exp < $today ]] && { FCB_APPR_BAD+="$id(已過期 $exp) "; continue; }
+        # shellcheck disable=SC2053
+        [[ $HOST == $hg ]] || continue
+        [[ $OS_FULLVER =~ $ov ]] || continue
+        FCB_APPR_TXT="簽核 $no／$who／到期 $exp"; return 0
+    done
+    return 1
+}
+fcb_candidate() {  # $1=項次；本機 OS 版本有對應候選 → 印出整行
+    local e; for e in "${FCB_EXC_CAND[@]}"; do
+        [[ $(cut -d'|' -f2 <<<"$e") == "$1" && $OS_FULLVER =~ ${e%%|*} ]] && { echo "$e"; return 0; }
+    done; return 1
+}
+exc_audit_tools_root() {   # 稽核工具（存在的）都要 root:root，且 audit 要裝好（auditctl 在）
+    local f bad=""
+    [[ -e /sbin/auditctl ]] || bad+="沒有 /sbin/auditctl（audit 沒裝） "
+    for f in /sbin/auditctl /sbin/aureport /sbin/ausearch /sbin/autrace /sbin/auditd /sbin/audisp-remote /sbin/audisp-syslog /sbin/augenrules /sbin/rsyslogd; do
+        [[ -e $f ]] || continue; [[ $(stat -Lc '%U:%G' "$f") == root:root ]] || bad+="$f=$(stat -Lc '%U:%G' "$f") "
+    done
+    [[ -z $bad ]] && { echo "存在的稽核工具都是 root:root"; return 0; }; echo "$bad"; return 1
+}
+fcb_verify() { case $1 in exc_audit_tools_root) exc_audit_tools_root ;; *) echo "未知的另驗函式 $1"; return 1 ;; esac; }
+# 公司自訂 FCB 項（官方 TWGCB 文件沒有）的怎麼改／怎麼驗：項次|怎麼變更|怎麼驗證
+FCB_KB=(
+    'FCB-01-002-0017|停用 Ctrl-Alt-Del 重開機：RHEL 10 預設沒有 /etc/systemd/system.conf，FCB 腳本讀不到就判不過。執行：grep -q "^CtrlAltDelBurstAction=none" /etc/systemd/system.conf 2>/dev/null || echo "CtrlAltDelBurstAction=none" >> /etc/systemd/system.conf; systemctl daemon-reexec；再 systemctl mask ctrl-alt-del.target|grep CtrlAltDelBurstAction /etc/systemd/system.conf 要有 =none；systemctl is-enabled ctrl-alt-del.target 要是 masked；重跑 FCB 後該項變 Compliant'
+)
+GCB_REF="$SCRIPT_DIR/gcb_ref_rhel9.json"   # TWGCB-01-012 官方說明文件轉檔（公司內部才有；沒有時第 6 頁只顯示項次）
+FCB_RERUN='/usr/bin/flock -w 0 /root/cronjob/logs/fcbrhel.lock sh /opt/fcb/fcbrhel.sh > /root/cronjob/logs/fcbrhel.log 2>&1'
+F_ID=(); F_ST=(); F_CAT=(); F_NAME=(); F_DESC=(); F_NOTE=(); F_EV=(); FCB_SRC=""
 TLS_PORTS="443 8443"                  # 11.4 要測 TLS 舊版的本機 port
 
 # 套件清單（SOP STEP 08/23 + Word Telnet/FTP Client）
@@ -116,9 +162,9 @@ HAS_SYSTEMD=1; command -v systemctl >/dev/null && [[ -d /run/systemd/system ]] |
 # ============================================================
 if [[ -f /etc/os-release ]]; then
     . /etc/os-release
-    OS_TYPE="${ID,,}"; OS_NAME="${PRETTY_NAME}"; OS_VER="${VERSION_ID%%.*}"
+    OS_TYPE="${ID,,}"; OS_NAME="${PRETTY_NAME}"; OS_VER="${VERSION_ID%%.*}"; OS_FULLVER="${VERSION_ID:-0}"
 else
-    OS_TYPE="unknown"; OS_NAME="Linux (unknown)"; OS_VER=0
+    OS_TYPE="unknown"; OS_NAME="Linux (unknown)"; OS_VER=0; OS_FULLVER=0
 fi
 case "$OS_TYPE" in
     debian|ubuntu|linuxmint) OS_FAMILY="deb" ;;
@@ -507,36 +553,62 @@ else
 fi
 
 rpt_item "2.8" "FCB 最新報告 Non-Compliant（補充）"
-FCB_LATEST=$(ls -t $FCB_REPORT_GLOB 2>/dev/null | head -1)
-if [[ -z $FCB_LATEST ]]; then
-    echo "（找不到 FCB 報告：$FCB_REPORT_GLOB）" >> "$RPT"
-    if [[ $OS_FAMILY == deb ]]; then done_item "2.8" "FCB 報告（補充）" WARN "Debian 系無 FCB 報告，2.1 密碼/鎖定請人工確認" "人工確認" ""
-    else done_item "2.8" "FCB 報告（補充）" FAIL "找不到 FCB 報告（新機不用等排程，先手動跑一次）" "有報告且 0 筆 Non" "[ -f /opt/fcb/fcbrhel.sh ] && mkdir -p /root/cronjob/logs && /usr/bin/flock -w 0 /root/cronjob/logs/fcbrhel.lock sh /opt/fcb/fcbrhel.sh > /root/cronjob/logs/fcbrhel.log 2>&1"; fi
-else
-    AGE=$(( ( $(date +%s) - $(stat -c %Y "$FCB_LATEST") ) / 86400 )); NONLIST=""
-    # 【未查證】FCB 報告格式：排除「Non-Compliant: 數字」這類摘要行，只數單項列
-    # 2026-12-02 測試機實查格式：「項次;Compliant|Non-Compliant;類別;…」以分號分欄 → 數第 2 欄；不是這格式才退回舊算法
-    if awk -F';' '$2=="Compliant"||$2=="Non-Compliant"{f=1} END{exit !f}' "$FCB_LATEST" 2>/dev/null; then
-        NON=$(awk -F';' '$2=="Non-Compliant"{n++} END{print n+0}' "$FCB_LATEST")
-        # 列出哪幾項沒過（項次＋第 4 欄短名），報告文字檔另附整行說明（2026-12-02 使用者要「顯示 FCB 哪個沒修補好」）
-        NONLIST=$(awk -F';' '$2=="Non-Compliant"{gsub(/[[:space:]]+$/,"",$4); printf "%s%s %s", s, $1, $4; s="、"}' "$FCB_LATEST")
-    else NON=$(grep 'Non-Compliant' "$FCB_LATEST" 2>/dev/null | grep -Evc 'Non-Compliant\s*[:=]\s*[0-9]+\s*$'); fi; NON=${NON:-0}
-    rpt_cmd "grep Non-Compliant ${FCB_LATEST@Q}"
-    echo "（報告：$FCB_LATEST，$AGE 天前）" >> "$RPT"
-    if [[ $NON -gt 0 ]]; then
-        { echo "沒過的項目（FCB 報告原文）："
-          awk -F';' '$2=="Non-Compliant"{print "  - " $0}' "$FCB_LATEST" 2>/dev/null
-          [[ -z ${NONLIST:-} ]] && grep 'Non-Compliant' "$FCB_LATEST" 2>/dev/null | sed 's/^/  - /'
-        } >> "$RPT"
-    fi
-    if [[ $NON -gt 0 ]]; then
-        done_item "2.8" "FCB 報告（補充）" FAIL "Non=$NON 筆（報告 $AGE 天前）${NONLIST:+：$NONLIST}" "Non=0" "# 見 $FCB_LATEST 的 Non-Compliant 項，照 SOP「修復強化」處理"
-    elif [[ $AGE -gt $FCB_MAX_AGE_DAYS ]]; then
-        done_item "2.8" "FCB 報告（補充）" WARN "報告 $AGE 天前, Non=0" "$FCB_MAX_AGE_DAYS 天內" "/usr/bin/flock -w 0 /root/cronjob/logs/fcbrhel.lock sh /opt/fcb/fcbrhel.sh > /root/cronjob/logs/fcbrhel.log 2>&1  # 重跑取得新報告"
+    # v1.6.7：逐項解析 FCB 報告（全部項目給 HTML 第 6 頁），例外判定與 2.8 共用同一份結果
+    FCB_RERUN='/usr/bin/flock -w 0 /root/cronjob/logs/fcbrhel.lock sh /opt/fcb/fcbrhel.sh > /root/cronjob/logs/fcbrhel.log 2>&1'
+    F_ID=(); F_ST=(); F_CAT=(); F_NAME=(); F_DESC=(); F_NOTE=(); F_EV=(); FCB_SRC=""
+    FCB_LATEST=""
+    for _f in $(ls -t $FCB_REPORT_GLOB 2>/dev/null); do [[ -f $_f && ! -L $_f ]] && { FCB_LATEST=$_f; break; }; done
+    if [[ -z $FCB_LATEST ]]; then
+        echo "（找不到 FCB 報告：$FCB_REPORT_GLOB）" >> "$RPT"
+        if [[ $OS_FAMILY == deb ]]; then done_item "2.8" "FCB 報告（補充）" WARN "Debian 系無 FCB 報告，2.1 密碼/鎖定請人工確認" "人工確認" ""
+        else done_item "2.8" "FCB 報告（補充）" FAIL "找不到 FCB 報告（新機不用等排程，先手動跑一次）" "有報告且 0 筆 Non" "[ -f /opt/fcb/fcbrhel.sh ] && mkdir -p /root/cronjob/logs && $FCB_RERUN"; fi
+    elif [[ $(stat -c %U "$FCB_LATEST") != root ]]; then
+        echo "（FCB 報告 $FCB_LATEST 不是 root 擁有，不採信）" >> "$RPT"
+        done_item "2.8" "FCB 報告（補充）" FAIL "報告 $FCB_LATEST 擁有者不是 root，不採信" "root 產生的報告" "$FCB_RERUN"
     else
-        done_item "2.8" "FCB 報告（補充）" PASS "$AGE 天前, Non=0" "Non=0" ""
+        FCB_SRC=$FCB_LATEST
+        AGE=$(( ( $(date +%s) - $(stat -c %Y "$FCB_LATEST") ) / 86400 ))
+        rpt_cmd "grep -c ';' ${FCB_LATEST@Q}" "grep Non-Compliant ${FCB_LATEST@Q}"
+        echo "（報告：$FCB_LATEST，$AGE 天前；本機 $OS_TYPE $OS_FULLVER）" >> "$RPT"
+        n_fail=0; n_exc=0; n_err=0; n_cand=0; failist=""; exclist=""; stale=""
+        while IFS= read -r _l || [[ -n $_l ]]; do
+            _l=${_l%$'\r'}; [[ $_l == *";"* ]] || continue
+            _id=${_l%%;*}; _r=${_l#*;}; _s=${_r%%;*}; _r=${_r#*;}
+            [[ $_id =~ ^(TWGCB|FCB)-[0-9A-Za-z-]+$ ]] || continue          # 標題列、摘要列略過
+            _c=${_r%%;*}; _r=${_r#*;}; _n=${_r%%;*}; [[ $_r == *";"* ]] && _d=${_r#*;} || _d=""
+            _note=""; _ev=""; _appr=""; _cand=""
+            if fcb_approved "$_id"; then _appr=$FCB_APPR_TXT; fi
+            _cand=$(fcb_candidate "$_id")
+            case $_s in
+                Compliant) _st=PASS; [[ -n $_appr ]] && { _note="已合格，核准例外可移除（$_appr）"; stale+="$_id "; } ;;
+                Non-Compliant)
+                    _ev=$(grep -rl --include='*' -- "$_id" /opt/fcb 2>/dev/null | head -2 | while read -r _x; do echo "### $_x"; head -40 "$_x"; done)
+                    if [[ -n $_appr && -n $_cand ]]; then
+                        if _vo=$(fcb_verify "${_cand##*|}" 2>&1); then _st=EXC; _note="例外已核准（$_appr）；另驗通過：$_vo"; ((n_exc++)); exclist+="$_id "
+                        else _st=FAIL; _note="例外已核准但另驗沒過：$_vo"; ((n_fail++)); failist+="$_id ${_n} 、"; fi
+                    elif [[ -n $_appr ]]; then _st=FAIL; _note="核准清單有，但不在本版例外候選內（$OS_TYPE $OS_FULLVER），不採用"; ((n_fail++)); failist+="$_id ${_n} 、"
+                    elif [[ -n $_cand ]]; then _st=FAIL; _note="可申請例外：$(cut -d'|' -f3 <<<"$_cand")（核准前仍算不合格）"; ((n_fail++)); ((n_cand++)); failist+="$_id ${_n} 、"
+                    else _st=FAIL; ((n_fail++)); failist+="$_id ${_n} 、"; fi ;;
+                *) _st=WARN; _note="報告結果欄無法辨識：$_s"; ((n_err++)) ;;
+            esac
+            F_ID+=("$_id"); F_ST+=("$_st"); F_CAT+=("$_c"); F_NAME+=("$_n"); F_DESC+=("$_d"); F_NOTE+=("$_note"); F_EV+=("$_ev")
+            [[ $_st != PASS ]] && echo "  - [$_st] $_id $_n ${_note:+｜$_note}" >> "$RPT"
+        done < "$FCB_LATEST"
+        failist=${failist%、}
+        _sum="共 ${#F_ID[@]} 項：不合格 $n_fail（可申請例外 $n_cand）、例外已核准 $n_exc、無法辨識 $n_err；報告 $AGE 天前"
+        echo "（$_sum）" >> "$RPT"
+        [[ -n $stale ]] && echo "（已合格的核准例外可從 golive_site.conf 移除：$stale）" >> "$RPT"
+        [[ -n $FCB_APPR_BAD ]] && echo "（golive_site.conf 核准清單有問題、未採用：$FCB_APPR_BAD）" >> "$RPT"
+        if [[ ${#F_ID[@]} -eq 0 ]]; then
+            done_item "2.8" "FCB 報告（補充）" FAIL "報告 $FCB_LATEST 讀不到任何項目（格式不符或檔案殘缺）" "完整報告" "$FCB_RERUN"
+        elif (( n_fail > 0 )); then
+            done_item "2.8" "FCB 報告（補充）" FAIL "$_sum：$failist" "不合格 0（已核准例外除外）" "# 每項怎麼改見 HTML「6 FCB 強化」分頁與 SOP；改完重跑：$FCB_RERUN"
+        elif (( n_err > 0 || AGE > FCB_MAX_AGE_DAYS )); then
+            done_item "2.8" "FCB 報告（補充）" WARN "$_sum" "$FCB_MAX_AGE_DAYS 天內且全部可辨識" "$FCB_RERUN  # 重跑取得新報告"
+        else
+            done_item "2.8" "FCB 報告（補充）" PASS "$_sum${exclist:+（例外：$exclist）}" "不合格 0（已核准例外除外）" ""
+        fi
     fi
-fi
 }
 
 # ============================================================
@@ -762,14 +834,100 @@ pre{background:#1e2420;color:#dfe8e2;padding:10px;border-radius:4px;overflow:aut
 .filters button.on{background:#0C6B37;color:#fff;border-color:#0C6B37}
 .sign{margin-top:22px;display:grid;grid-template-columns:1fr 1fr;gap:10px 30px;font-size:15px}.sign div{border-bottom:1px solid #999;padding:18px 0 4px}
 .note{color:#555;font-size:13px}ol.list li{margin:4px 0;cursor:pointer}ol.list li:hover{text-decoration:underline}
-#data,#cats,#raw,#sopd{display:none}
+#data,#cats,#raw,#sopd,#fcbd,#fcbkb{display:none}
+body{background:#eef2f0;font-size:15px}
+header{background:linear-gradient(120deg,#064e2a 0%,#0C6B37 50%,#0f8a48 100%);padding:20px 28px 18px;position:relative;overflow:hidden}
+header:after{content:"";position:absolute;right:-60px;top:-80px;width:320px;height:320px;border-radius:50%;background:radial-gradient(circle,rgba(255,255,255,.16),rgba(255,255,255,0) 70%)}
+header h1{font-size:28px;letter-spacing:2px}header .sub{font-size:13px}
+.hbadges{margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;position:relative;z-index:1}
+.hb{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.4);border-radius:999px;padding:4px 14px;font-size:14px;font-weight:bold}
+.hb small{font-weight:normal;opacity:.8;margin-right:4px}
+.hb.env-UAT{background:#F59E0B;border-color:#F59E0B;color:#3b2500}.hb.env-PROD{background:#C62828;border-color:#C62828}
+nav{background:#fff;padding:10px 28px;gap:8px;border:0;box-shadow:0 2px 10px rgba(0,0,0,.06);position:sticky;top:0;z-index:5;flex-wrap:wrap}
+nav button{border:0;border-radius:999px;padding:8px 18px;background:#eef4f0;color:#1f2d27;font-weight:bold;white-space:nowrap}
+nav button:hover{background:#d8ebe0}
+nav button.on{background:#0C6B37;color:#fff;border:0;box-shadow:0 3px 10px rgba(12,107,55,.35)}
+main{max-width:1280px;padding:22px 28px}
+.info{border:0;border-radius:14px;box-shadow:0 2px 12px rgba(0,0,0,.06);padding:12px 20px;font-size:14px}
+.verdict{border-radius:16px;padding:18px 24px;margin:16px 0;display:flex;align-items:center;gap:28px;flex-wrap:wrap;color:#fff}
+.verdict .vbig{font-size:40px;font-weight:800;letter-spacing:3px}
+.verdict .vbig:before{margin-right:12px}
+.verdict .vsub{display:flex;flex-direction:column;gap:6px;font-size:15px}
+.verdict .vsub span{background:rgba(255,255,255,.18);border-radius:10px;padding:5px 12px;cursor:pointer}
+.verdict .vsub span:hover{background:rgba(255,255,255,.3)}
+.v-ng{background:#C62828}.v-ng .vbig:before{content:"✕"}
+.v-warn{background:#B45309}.v-warn .vbig:before{content:"!"}
+.v-ok{background:#0C6B37}.v-ok .vbig:before{content:"✓"}
+.dash{display:grid;grid-template-columns:290px 1fr;gap:18px;margin:16px 0}
+.tile{background:#fff;border-radius:16px;box-shadow:0 2px 14px rgba(0,0,0,.07);padding:18px 20px}
+.tile h3{margin:0 0 12px;font-size:16px;color:#0C6B37}.tile h3.sgh{margin-top:20px}
+.donut{display:block;margin:0 auto}.donut text{font-family:inherit}
+.dnote{font-size:12.5px;color:#475569;text-align:center;margin-top:8px;line-height:1.6}
+.bars .br{display:grid;grid-template-columns:160px 1fr 60px;align-items:center;gap:10px;margin:7px 0;font-size:13.5px}
+.bars .lbl{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:bold;color:#1f2d27;cursor:pointer}
+.bars .lbl:hover{color:#0C6B37;text-decoration:underline}
+.bars .trk{display:flex;height:24px;border-radius:12px;overflow:hidden;background:#edf1ef}
+.bars .trk div{cursor:pointer;font-size:12px;font-weight:bold;display:flex;align-items:center;justify-content:center;min-width:0;white-space:nowrap;overflow:hidden}
+.bars .trk div:hover{filter:brightness(1.15)}
+.bars .pct{text-align:right;font-weight:bold;color:#0C6B37}.bars .pct.muted{color:#64748B;font-weight:normal;font-size:12.5px}
+.sopgrid{display:grid;grid-template-columns:repeat(23,minmax(0,1fr));gap:4px}
+.sopgrid div{border-radius:7px;padding:5px 0;display:flex;flex-direction:column;align-items:center;cursor:pointer;transition:transform .12s;line-height:1.2}
+.sopgrid div b{font-size:12px}.sopgrid div i{font-style:normal;font-size:12px;font-weight:bold}
+.sopgrid div:hover{transform:translateY(-3px) scale(1.08);box-shadow:0 4px 10px rgba(0,0,0,.25)}
+.sopgrid .g-FAIL{outline:2px solid #7f1d1d;outline-offset:-2px}
+.sleg{margin-top:10px;font-size:13px;color:#334;display:flex;gap:14px;flex-wrap:wrap}
+.sleg i{display:inline-block;width:16px;height:16px;border-radius:4px;font-style:normal;text-align:center;font-size:11px;line-height:16px;font-weight:bold;margin-right:5px;vertical-align:-3px}
+.cards{gap:14px}
+.card{border:0;border-radius:14px;box-shadow:0 2px 12px rgba(0,0,0,.07);padding:12px 16px;border-top:6px solid #0C6B37;transition:transform .12s}
+.card:hover{transform:translateY(-3px);box-shadow:0 8px 20px rgba(0,0,0,.12)}
+.card .n{font-size:34px}.card .t{color:#475569}
+.card[data-s=FAIL]{border-top-color:#C62828;background:linear-gradient(180deg,#fff1f0,#fff 60%)}
+.card[data-s=WARN]{border-top-color:#F59E0B;background:linear-gradient(180deg,#fff8e8,#fff 60%)}
+.card[data-s=PASS]{border-top-color:#0C6B37;background:linear-gradient(180deg,#ecfbf1,#fff 60%)}
+.card[data-s=INFO]{border-top-color:#1D4ED8;background:linear-gradient(180deg,#eef4ff,#fff 60%)}
+.card[data-s=NA]{border-top-color:#64748B}.card[data-s=NOTRUN]{border-top-color:#6D28D9}
+.st{border-radius:999px;padding:2px 10px;font-size:13px;font-weight:bold;letter-spacing:.3px}
+.PASS{background:#0C6B37;color:#fff}.FAIL{background:#C62828;color:#fff}.WARN{background:#F59E0B;color:#3b2500}.INFO{background:#1D4ED8;color:#fff}.NA{background:#64748B;color:#fff}.NOTRUN{background:#6D28D9;color:#fff}.EXC{background:#0E7490;color:#fff}.ALL{background:#1f2d27;color:#fff}
+table{border-radius:12px;box-shadow:0 2px 12px rgba(0,0,0,.06)}
+th,td{border:0;border-bottom:1px solid #e6ece8;padding:8px 10px}
+th{background:#0C6B37;color:#fff;position:sticky;top:var(--nav-h,56px);z-index:2}th:after{color:#bfe3cc}
+th.asc,th.desc{background:#064e2a}th.asc:after,th.desc:after{color:#FDE68A}
+th.envth{background:#FEF3C7!important;color:#78350F}th.envth:after{color:#92400E}
+tbody tr.row:nth-of-type(even){background:#f8faf9}tr.row:hover{background:#e6f5ec!important}
+tr.r-FAIL{background:#FEF2F2!important;box-shadow:inset 5px 0 0 #C62828}tr.r-WARN{background:#FFFBEB!important;box-shadow:inset 5px 0 0 #F59E0B}
+tr.cat td{background:#dceee3;color:#0C6B37}
+.envcol{background:#FEF3C7!important;font-weight:bold}
+pre{background:#0f1a14;color:#b8f5c8;border-radius:10px;border-left:4px solid #0f8a48}
+.filters button{border-radius:999px;padding:6px 14px;font-weight:bold}
+.filters .chip{background:#1D4ED8!important;color:#fff;border-color:#1D4ED8}
+.wintg{margin-left:12px;font-size:13px;color:#475569;cursor:pointer;user-select:none}
+.winlist{background:#fff;border-radius:10px;padding:8px 12px;border-left:4px solid #64748B}
+ol.list li{background:#fff;border-radius:10px;padding:8px 12px;margin:6px 0;box-shadow:0 1px 6px rgba(0,0,0,.05);list-style-position:inside}
+ol.list li.more{list-style:none;color:#0C6B37;font-weight:bold}
+.fix{border-radius:8px;border-left-width:6px}
+#p3 h4{background:#fff;border-radius:10px;padding:10px 14px;margin:16px 0 6px;box-shadow:0 1px 6px rgba(0,0,0,.05)}
+@media (max-width:980px){.dash{grid-template-columns:1fr}.info{grid-template-columns:1fr 1fr}.sopgrid{grid-template-columns:repeat(12,minmax(0,1fr))}
+ .cards,#scards{grid-template-columns:repeat(3,minmax(0,1fr))!important}.tw{overflow-x:auto}th{position:static}.verdict .vbig{font-size:30px}}
+@page{size:A4;margin:12mm}
+@media print{*{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+ body{background:#fff;font-size:12px}main{padding:0;max-width:none}
+ .panel:before{content:attr(data-title);display:block;font-size:18px;font-weight:bold;color:#0C6B37;border-bottom:2px solid #0C6B37;margin:0 0 8px}
+ #p6{page-break-after:auto}#p4 pre{max-height:none}
+ .cards,#scards{display:grid!important;grid-template-columns:repeat(6,1fr)!important;gap:6px}.card{display:block!important;box-shadow:none;border:1px solid #ccd}.card .n{font-size:20px}
+ .dash{grid-template-columns:1fr}.sopgrid{grid-template-columns:repeat(12,1fr)}.tile{box-shadow:none;border:1px solid #ccd}
+ th{position:static}thead{display:table-header-group}tr,.sign,.tile,.verdict{break-inside:avoid}
+ table{box-shadow:none;font-size:11px}.tw{overflow:visible}
+ pre{background:#fff;color:#111;border:1px solid #999}.wintg{display:none}}
+.fsec{margin:8px 0;padding:8px 12px;background:#f8faf9;border-radius:10px;border-left:4px solid #0C6B37}.fsec h5{margin:0 0 6px;font-size:14px;color:#0C6B37}
+.fnote2{background:#FFFBEB;border-left:4px solid #F59E0B;padding:6px 10px;border-radius:8px;margin:4px 0}
+#fcards{grid-template-columns:repeat(5,minmax(0,1fr))}#fcards .card.on,#scards .card.on{outline:3px solid #0C6B37}
 @media print{nav,.filters,.card{display:none}.panel{display:block!important;page-break-after:always}tr.det{display:none}pre{max-height:none}}
 </style>
 H1
     echo "<title>上線前檢查報告 $(h_esc "$HOST") $(h_esc "$DATE")</title></head><body>"
-    echo "<header><h1>伺服器上線前檢查報告</h1><div class=\"sub\">依公司「伺服器上線前檢查表」Linux 欄＋主機組新機安裝 SOP｜檢查工具 v1.6.5｜項次與公司檢查表相同（1 基本設定…7 其他；Linux 欄 N/A 的列照樣佔號；「補充」為檢查表外的 SOP 項目）</div></header>"
-    echo '<nav><button data-p="p1" class="on">1 結論</button><button data-p="p2">2 勾選表</button><button data-p="p3">3 修正建議</button><button data-p="p4">4 指令紀錄</button><button data-p="p5">5 SOP STEP 01～23</button></nav><main>'
-    echo '<section id="p1" class="panel on"><div class="info">'
+    echo "<header><h1>伺服器上線前檢查報告</h1><div class=\"sub\">依公司伺服器上線前檢查表（Linux 欄）＋新機安裝 SOP｜檢查工具 v1.6.7</div></header>"
+    echo '<nav><button data-p="p1" class="on">1 結論</button><button data-p="p2">2 勾選表</button><button data-p="p3">3 修正建議</button><button data-p="p4">4 指令紀錄</button><button data-p="p5">5 SOP STEP 01～23</button><button data-p="p6">6 FCB 強化</button></nav><main>'
+    echo '<section id="p1" class="panel on" data-title="1 結論"><div class="info">'
     echo "<div><b>主機名</b>$(h_esc "$HOST")</div><div><b>IP</b>$(h_esc "${ip_now:--}")</div><div><b>機房</b>$(h_esc "${SITE_NAME:-未知（新網段請問網路組）}")</div>"
     echo "<div><b>環境</b>$( [[ $GOLIVE_ENV == UAT ]] && echo 測試（UAT） || echo 正式（PROD） )</div><div><b>OS</b>$(h_esc "$OS_NAME")</div><div><b>檢查時間</b>$(date '+%F %T')</div><div><b>執行帳號</b>$(h_esc "${SUDO_USER:-root}")</div></div>"
     echo '<div id="verdict"></div><div class="cards" id="cards"></div>'
@@ -777,21 +935,30 @@ H1
     echo '<p class="note">修正方法見「修正建議」分頁與 SOP；修完重跑一次，全部 PASS 或 N/A 後將本報告附於上線申請單送簽。INFO 為僅收集或需人工確認之項目。</p>'
     if [[ -s ${FIXLOG:-} ]]; then echo '<h3>本次自動設定紀錄（上面的結果是設定後再檢查的）</h3><pre style="white-space:pre-wrap;background:#f6f6f6;padding:10px;border:1px solid #ddd">'; h_esc "$(cat "$FIXLOG")"; echo '</pre>'; fi
     echo '<div class="sign"><div>檢查人：</div><div>日期：</div><div>主管簽核：</div><div>日期：</div></div></section>'
-    echo '<section id="p2" class="panel"><div class="filters" id="flt"></div><table id="tb"><thead><tr><th data-k="n">#</th><th data-k="id">項次</th><th data-k="cat">檢查表區</th><th data-k="desc">檢查項目</th><th data-k="st">結果</th><th data-k="val">現行值</th><th data-k="exp">合格標準</th></tr></thead><tbody></tbody></table><p class="note">點欄位標題排序（再點反向）；點任一列展開該項的檢查指令與輸出。# 為固定編號，排序後不變。</p></section>'
-    echo '<section id="p3" class="panel"><div id="fixes"></div><p class="note">以下僅為建議（用 -F／選單 A 執行時，白名單項目已自動設定，紀錄見「結論」頁）。逐條確認不影響 AP、先備份設定檔再執行。</p></section>'
-    echo '<section id="p4" class="panel"><p class="note">檢查時實際執行的指令與輸出（SNMP community 已遮罩）。</p><pre id="rawshow"></pre></section>'
-    echo "<section id=\"p5\" class=\"panel\"><p class=\"note\">逐步對照主機組「[SOP]新機安裝步驟」STEP 01～23，證明這台每一步有沒有做到。本機環境：<b>$( [[ $GOLIVE_ENV == UAT ]] && echo '測試機（UAT）→ 看「測試機要求」欄' || echo '正式機（PROD）→ 看「正式機要求」欄' )</b>。有對應檢查表項次的直接引用該項結果；檢查表沒有、SOP 有明確值的另外驗（不算進檢查表統計）。密碼不比對明文。</p>"
-    echo '<div class="cards" id="scards"></div><table id="stb"><thead><tr><th data-k="n">編號</th><th data-k="step">STEP</th><th data-k="do">SOP 要做什麼</th><th data-k="prod" class="c-prod">正式機要求</th><th data-k="uat" class="c-uat">測試機要求</th><th data-k="ref">對應檢查表</th><th data-k="st">結果</th><th data-k="val">本機情況</th></tr></thead><tbody></tbody></table><p class="note">點卡片篩選；點欄位標題排序（再點反向）；點任一列展開本機證據（指令與輸出）。編號 S01～S23 固定不變。「未跑」＝對應的檢查區這次沒勾選。</p></section></main>'
+    echo '<section id="p2" class="panel" data-title="2 勾選表"><div class="filters" id="flt"></div><div class="tw"><table id="tb"><thead><tr><th data-k="n">#</th><th data-k="id">項次</th><th data-k="cat">檢查表區</th><th data-k="desc">檢查項目</th><th data-k="st">結果</th><th data-k="val">現行值</th><th data-k="exp">合格標準</th></tr></thead><tbody></tbody></table></div><p class="note">點欄位標題排序（再點反向）；點任一列展開該項的檢查指令與輸出。# 為固定編號，排序後不變。項次與公司檢查表相同（1 基本設定…7 其他）；「補充」為檢查表外的 SOP 項目。</p></section>'
+    echo '<section id="p3" class="panel" data-title="3 修正建議"><div id="fixes"></div><p class="note">以下僅為建議（用 -F／選單 A 執行時，白名單項目已自動設定，紀錄見「結論」頁）。逐條確認不影響 AP、先備份設定檔再執行。</p></section>'
+    echo '<section id="p4" class="panel" data-title="4 指令紀錄"><p class="note">檢查時實際執行的指令與輸出（SNMP community 已遮罩）。</p><pre id="rawshow"></pre></section>'
+    echo "<section id=\"p5\" class=\"panel\" data-title=\"5 SOP STEP 01～23\"><p class=\"note\">逐步對照主機組「[SOP]新機安裝步驟」STEP 01～23，證明這台每一步有沒有做到。本機環境：<b>$( [[ $GOLIVE_ENV == UAT ]] && echo '測試機（UAT）→ 看「測試機要求」欄' || echo '正式機（PROD）→ 看「正式機要求」欄' )</b>。有對應檢查表項次的直接引用該項結果；檢查表沒有、SOP 有明確值的另外驗（不算進檢查表統計）。密碼不比對明文。</p>"
+    echo '<div class="cards" id="scards"></div><div class="tw"><table id="stb"><thead><tr><th data-k="n">編號</th><th data-k="step">STEP</th><th data-k="do">SOP 要做什麼</th><th data-k="prod" class="c-prod">正式機要求</th><th data-k="uat" class="c-uat">測試機要求</th><th data-k="ref">對應檢查表</th><th data-k="st">結果</th><th data-k="val">本機情況</th></tr></thead><tbody></tbody></table></div><p class="note">點卡片篩選；點欄位標題排序（再點反向）；點任一列展開本機證據（指令與輸出）。編號 S01～S23 固定不變。「未跑」＝對應的檢查區這次沒勾選。</p></section>'
+    echo '<section id="p6" class="panel" data-title="6 FCB 強化"><p class="note" id="fnote"></p><div class="cards" id="fcards"></div><div class="tw"><table id="ftb"><thead><tr><th data-k="n">編號</th><th data-k="id">FCB 項次</th><th data-k="cat">類別</th><th data-k="name">項目</th><th data-k="st">結果</th><th data-k="note">說明／例外</th></tr></thead><tbody></tbody></table></div><p class="note">點卡片篩選；點欄位標題排序（再點反向）；點任一列展開「① 怎麼檢查 ② 怎麼變更 ③ 怎麼驗證」。編號 F001 起依 FCB 報告順序，固定不變。例外：核准前一律算不合格；核准寫在 golive_site.conf 的 FCB_EXC_APPROVED（主機、OS 版本、簽核單號、核准人、到期日），且要通過本工具的另外驗證。</p></section></main>'
     echo "<table id=\"sopd\" data-env=\"${GOLIVE_ENV:-PROD}\">"
     for i in "${!S_STEP[@]}"; do
         echo "<tr><td>$(h_esc "${S_STEP[$i]}")</td><td>$(h_esc "${S_DO[$i]}")</td><td>$(h_esc "${S_PROD[$i]}")</td><td>$(h_esc "${S_UAT[$i]}")</td><td>$(h_esc "$(sed -E 's/:[^ ]*//g' <<<"${S_REF[$i]}")")</td><td>$(h_esc "${S_ST[$i]}")</td><td>$(h_esc "${S_VAL[$i]}")</td><td>$(h_esc "${S_EV[$i]}")</td></tr>"
     done
     echo '</table>'
+    echo "<table id=\"fcbd\" data-src=\"$(h_esc "$FCB_SRC")\" data-os=\"$(h_esc "$OS_TYPE $OS_FULLVER")\" data-bad=\"$(h_esc "$FCB_APPR_BAD")\">"
+    for i in "${!F_ID[@]}"; do
+        echo "<tr><td>$(h_esc "${F_ID[$i]}")</td><td>$(h_esc "${F_ST[$i]}")</td><td>$(h_esc "${F_CAT[$i]}")</td><td>$(h_esc "${F_NAME[$i]}")</td><td>$(h_esc "${F_DESC[$i]}")</td><td>$(h_esc "${F_NOTE[$i]}")</td><td>$(h_esc "${F_EV[$i]}")</td></tr>"
+    done
+    echo '</table><table id="fcbkb">'
+    for i in "${!FCB_KB[@]}"; do IFS='|' read -r _a _b _c <<<"${FCB_KB[$i]}"; echo "<tr><td>$(h_esc "$_a")</td><td>$(h_esc "$_b")</td><td>$(h_esc "$_c")</td></tr>"; done
+    echo "</table><span id=\"fcbrerun\" hidden>$(h_esc "$FCB_RERUN")</span>"
+    if [[ -f $GCB_REF && ! -L $GCB_REF ]]; then echo '<script type="application/json" id="gcbref">'; sed 's#</#<\\/#g' "$GCB_REF"; echo '</script>'; fi
     echo '<ol id="cats">'
     for i in "${!MENU_NAME[@]}"; do echo "<li>$(h_esc "${MENU_NAME[$i]}")</li>"; done
     echo '</ol><table id="data">'
     for i in "${!R_ID[@]}"; do
-        echo "<tr><td>$(h_esc "${R_ID[$i]}")</td><td>$(h_esc "${R_DESC[$i]}")</td><td>$(h_esc "${R_ST[$i]}")</td><td>$(h_esc "${R_VAL[$i]}")</td><td>$(h_esc "${R_EXP[$i]}")</td><td>$(h_esc "${R_FIX[$i]}")</td></tr>"
+        echo "<tr$( [[ ${R_ST[$i]} == NA && ${R_VAL[$i]} == "Windows 項目" ]] && echo ' data-win="1"')><td>$(h_esc "${R_ID[$i]}")</td><td>$(h_esc "${R_DESC[$i]}")</td><td>$(h_esc "${R_ST[$i]}")</td><td>$(h_esc "${R_VAL[$i]}")</td><td>$(h_esc "${R_EXP[$i]}")</td><td>$(h_esc "${R_FIX[$i]}")</td></tr>"
     done
     echo '</table><pre id="raw">'
     sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' "$RPT"
@@ -806,29 +973,34 @@ raw.split('\n').forEach(function(L){var m=L.match(/^##(\d+\.\d+) /);if(m){cur=m[
  if(/^={10,}/.test(L)){cur=null;return} if(cur!==null)out[cur]+=L+'\n'});
 var D=$$('#data tr').map(function(tr,i){var c=$$('td',tr).map(function(td){return td.textContent});
  var maj=parseInt(c[0],10);var st=c[2]==='PASS'||c[2]==='FAIL'||c[2]==='WARN'||c[2]==='INFO'?c[2]:'NA';
- return {n:i+1,id:c[0],cat:maj>0&&cats[maj-1]?maj+' '+cats[maj-1]:'0 環境',desc:c[1],st:st,val:c[3],exp:c[4],fix:c[5],out:out[c[0]]||''}});
-var esc=function(s){var d=document.createElement('div');d.textContent=s;return d.innerHTML};
-var cnt={PASS:0,FAIL:0,WARN:0,INFO:0,NA:0};D.forEach(function(r){cnt[r.st]++});
-$('#verdict').innerHTML=cnt.FAIL?'<div class="verdict v-ng">不合格：'+cnt.FAIL+' 項 FAIL，需修正後重跑</div>':
- '<div class="verdict v-ok">無 FAIL'+(cnt.WARN?'（有 '+cnt.WARN+' 項 WARN 請人工確認）':'')+'</div>';
-var lab={ALL:'全部項目',PASS:'合格',FAIL:'不合格',WARN:'注意',INFO:'資訊／人工',NA:'不適用'};cnt.ALL=D.length;
-$('#cards').innerHTML=['ALL','FAIL','WARN','PASS','INFO','NA'].map(function(k){return '<div class="card" data-s="'+k+'"><div class="n"><span class="st '+k+'">'+(k==='NA'?'N/A':k==='ALL'?'全部':k)+'</span> '+cnt[k]+'</div><div class="t">'+lab[k]+'（點我看明細）</div></div>'}).join('');
-$$('.card').forEach(function(c){c.onclick=function(){show('p2');setF(c.dataset.s)}});
+ return {n:i+1,id:c[0],cat:maj>0&&cats[maj-1]?maj+' '+cats[maj-1]:'0 環境',desc:c[1],st:st,val:c[3],exp:c[4],fix:c[5],out:out[c[0]]||'',win:tr.getAttribute('data-win')==='1'}});
+var NWIN=D.filter(function(r){return r.win}).length,SHOWWIN=false,CF='';
+var esc=function(s){var d=document.createElement('div');d.textContent=s==null?'':s;return d.innerHTML.replace(/"/g,'&quot;').replace(/'/g,'&#39;')};
+var cnt={PASS:0,FAIL:0,WARN:0,INFO:0,NA:0};D.forEach(function(r){if(!r.win)cnt[r.st]++});
+var lab={ALL:'全部項目',PASS:'合格',FAIL:'不合格',WARN:'注意',INFO:'資訊／人工',NA:'不適用'};cnt.ALL=D.length-NWIN;
+$('#cards').innerHTML=['ALL','FAIL','WARN','PASS','INFO','NA'].map(function(k){return '<div class="card" data-s="'+k+'"><div class="n"><span class="st '+k+'">'+(k==='NA'?'N/A':k==='ALL'?'全部':k)+'</span> '+cnt[k]+'</div><div class="t">'+lab[k]+' ›</div></div>'}).join('');
+$$('#cards .card').forEach(function(c){c.onclick=function(){drill(c.dataset.s,'')}});
 var todo=D.filter(function(r){return r.st==='FAIL'||r.st==='WARN'});
-$('#todo').innerHTML=todo.length?todo.map(function(r){return '<li data-n="'+r.n+'"><span class="st '+r.st+'">'+r.st+'</span> 第 '+r.n+' 項｜'+esc(r.id+' '+r.desc)+'：'+esc(r.val)+' → '+esc(r.exp)+'</li>'}).join(''):'<li>沒有</li>';
-$$('#todo li[data-n]').forEach(function(li){li.onclick=function(){show('p2');setF('ALL');open(+li.dataset.n)}});
+$('#todo').innerHTML=todo.length?todo.slice(0,5).map(function(r){return '<li data-n="'+r.n+'"><span class="st '+r.st+'">'+r.st+'</span> 第 '+r.n+' 項｜'+esc(r.id+' '+r.desc)+'：'+esc(r.val)+' → '+esc(r.exp)+'</li>'}).join('')+(todo.length>5?'<li id="todomore" class="more">還有 '+(todo.length-5)+' 項，看全部（修正建議頁）→</li>':''):'<li>沒有</li>';
+if($('#todomore'))$('#todomore').onclick=function(){show('p3');window.scrollTo(0,0)};
+$$('#todo li[data-n]').forEach(function(li){li.onclick=function(){show('p2');CF='';setF('ALL');open(+li.dataset.n)}});
 $('#fixes').innerHTML=todo.length?todo.map(function(r){return '<h4><span class="st '+r.st+'">'+r.st+'</span> 第 '+r.n+' 項｜'+esc(r.id+' '+r.desc)+'</h4><div>現行：'+esc(r.val)+'　→　應為：'+esc(r.exp)+'</div>'+(r.fix?'<div class="fix">'+esc(r.fix)+'</div>':'<div class="note">（無自動建議，請依 SOP 處理）</div>')}).join(''):'<p>沒有需要修正的項目。</p>';
 $('#rawshow').textContent=raw;
-$('#seeall').onclick=function(e){e.preventDefault();show('p2');setF('ALL')};
+$('#seeall').onclick=function(e){e.preventDefault();show('p2');CF='';setF('ALL')};
 var F='ALL',sk='n',sd=1,opened={};
-$('#flt').innerHTML=['ALL','FAIL','WARN','PASS','INFO','NA'].map(function(k){return '<button data-f="'+k+'">'+(k==='ALL'?'全部':k==='NA'?'N/A':k)+' '+(k==='ALL'?D.length:cnt[k])+'</button>'}).join('');
-$$('#flt button').forEach(function(b){b.onclick=function(){setF(b.dataset.f)}});
-function setF(f){F=f;$$('#flt button').forEach(function(b){b.classList.toggle('on',b.dataset.f===f)});draw()}
+function renderFlt(){var c={ALL:0,PASS:0,FAIL:0,WARN:0,INFO:0,NA:0};D.forEach(function(r){if((SHOWWIN||!r.win)&&(!CF||r.cat===CF)){c[r.st]++;c.ALL++}});
+ $('#flt').innerHTML=['ALL','FAIL','WARN','PASS','INFO','NA'].map(function(k){return '<button data-f="'+k+'" class="'+(F===k?'on':'')+'">'+(k==='ALL'?'全部':k==='NA'?'N/A':k)+' '+c[k]+'</button>'}).join('')+
+ (CF?'<button class="chip" id="cfx">區：'+esc(CF)+' ✕</button>':'')+
+ (NWIN?'<label class="wintg"><input type="checkbox" id="wintg"'+(SHOWWIN?' checked':'')+'> 顯示 Windows 專用項目（'+NWIN+' 項，Linux 不適用、不算進統計）</label>':'');
+ $$('#flt button[data-f]').forEach(function(b){b.onclick=function(){setF(b.dataset.f)}});
+ if($('#cfx'))$('#cfx').onclick=function(){CF='';draw()};
+ if($('#wintg'))$('#wintg').onchange=function(){SHOWWIN=this.checked;draw()}}
+function setF(f){F=f;draw()}
 function key(r,k){if(k==='n')return r.n;if(k==='id'||k==='cat'){var p=(k==='id'?r.id:r.cat).split(/[. ]/);return parseInt(p[0],10)*1000+(parseInt(p[1],10)||0)}
  if(k==='st')return ['FAIL','WARN','INFO','NA','PASS'].indexOf(r.st);return (r[k]||'').toLowerCase()}
-function draw(){var rows=D.filter(function(r){return F==='ALL'||r.st===F}).sort(function(a,b){var x=key(a,sk),y=key(b,sk);return (x<y?-1:x>y?1:a.n-b.n)*sd});
+function draw(){renderFlt();var rows=D.filter(function(r){return (SHOWWIN||!r.win)&&(F==='ALL'||r.st===F)&&(!CF||r.cat===CF)}).sort(function(a,b){var x=key(a,sk),y=key(b,sk);return (x<y?-1:x>y?1:a.n-b.n)*sd});
  var h='',lastCat=null;rows.forEach(function(r){if(sk==='n'&&sd===1&&F==='ALL'&&r.cat!==lastCat){h+='<tr class="cat"><td colspan="7">'+esc(r.cat)+'</td></tr>';lastCat=r.cat}
-  h+='<tr class="row" data-n="'+r.n+'"><td>'+r.n+'</td><td>'+esc(r.id)+'</td><td>'+esc(r.cat)+'</td><td>'+esc(r.desc)+'</td><td><span class="st '+r.st+'">'+(r.st==='NA'?'N/A':r.st)+'</span></td><td>'+esc(r.val)+'</td><td>'+esc(r.exp)+'</td></tr>';
+  h+='<tr class="row r-'+r.st+'" data-n="'+r.n+'"><td>'+r.n+'</td><td>'+esc(r.id)+'</td><td>'+esc(r.cat)+'</td><td>'+esc(r.desc)+'</td><td><span class="st '+r.st+'">'+(r.st==='NA'?'N/A':r.st)+'</span></td><td>'+esc(r.val)+'</td><td>'+esc(r.exp)+'</td></tr>';
   if(opened[r.n])h+='<tr class="det"><td></td><td colspan="6"><b>檢查指令與輸出</b><pre>'+esc(r.out||'（本項無指令輸出）')+'</pre>'+(r.fix?'<b>修正建議</b><div class="fix">'+esc(r.fix)+'</div>':'')+'</td></tr>'});
  $('#tb tbody').innerHTML=h||'<tr><td colspan="7">沒有符合的項目</td></tr>';
  $$('#tb tr.row').forEach(function(tr){tr.onclick=function(){var n=+tr.dataset.n;opened[n]=!opened[n];draw()}});
@@ -839,7 +1011,7 @@ function show(p){$$('nav button').forEach(function(b){b.classList.toggle('on',b.
 $$('nav button').forEach(function(b){b.onclick=function(){show(b.dataset.p)}});
 var S=$$('#sopd tr').map(function(tr,i){var c=$$('td',tr).map(function(td){return td.textContent});
  return {n:i+1,step:c[0],do:c[1],prod:c[2],uat:c[3],ref:c[4],st:c[5]||'NOTRUN',val:c[6],ev:c[7]}});
-var env=($('#sopd').getAttribute('data-env')||'PROD');$$('#stb th.c-'+(env==='UAT'?'uat':'prod')).forEach(function(th){th.style.background='#fff3c4'});
+var env=$('#sopd').getAttribute('data-env')==='UAT'?'UAT':'PROD';
 var sc={ALL:S.length,FAIL:0,WARN:0,PASS:0,INFO:0,NA:0,NOTRUN:0};S.forEach(function(r){sc[r.st]=(sc[r.st]||0)+1});
 var slab={ALL:'全部',FAIL:'FAIL',WARN:'WARN',PASS:'PASS',INFO:'INFO',NA:'N/A',NOTRUN:'未跑'};
 $('#scards').innerHTML=['ALL','FAIL','WARN','PASS','INFO','NA','NOTRUN'].filter(function(k){return k==='ALL'||sc[k]}).map(function(k){return '<div class="card" data-s="'+k+'"><div class="n"><span class="st '+k+'">'+slab[k]+'</span> '+sc[k]+'</div><div class="t">點我看明細</div></div>'}).join('');
@@ -849,18 +1021,81 @@ function smark(){$$('#scards .card').forEach(function(c){c.classList.toggle('on'
 function skey(r,k){if(k==='n')return r.n;if(k==='step')return parseInt(r.step,10);if(k==='st')return ['FAIL','WARN','NOTRUN','INFO','NA','PASS'].indexOf(r.st);return (r[k]||'').toLowerCase()}
 function sdraw(){smark();var rows=S.filter(function(r){return SF==='ALL'||r.st===SF}).sort(function(a,b){var x=skey(a,ssk),y=skey(b,ssk);return (x<y?-1:x>y?1:a.n-b.n)*ssd});
  var h='';rows.forEach(function(r){var ec=env==='UAT'?4:3;
-  h+='<tr class="row" data-n="'+r.n+'"><td>S'+('0'+r.n).slice(-2)+'</td><td>STEP '+esc(r.step)+'</td><td>'+esc(r.do)+'</td><td'+(ec===3?' class="envcol"':'')+'>'+esc(r.prod)+'</td><td'+(ec===4?' class="envcol"':'')+'>'+esc(r.uat)+'</td><td>'+esc(r.ref||'檢查表沒有')+'</td><td><span class="st '+r.st+'">'+slab[r.st]+'</span></td><td>'+esc(r.val)+'</td></tr>';
+  h+='<tr class="row r-'+r.st+'" data-n="'+r.n+'"><td>S'+('0'+r.n).slice(-2)+'</td><td>STEP '+esc(r.step)+'</td><td>'+esc(r.do)+'</td><td'+(ec===3?' class="envcol"':'')+'>'+esc(r.prod)+'</td><td'+(ec===4?' class="envcol"':'')+'>'+esc(r.uat)+'</td><td>'+esc(r.ref||'檢查表沒有')+'</td><td><span class="st '+r.st+'">'+slab[r.st]+'</span></td><td>'+esc(r.val)+'</td></tr>';
   if(sop[r.n]){var ev=r.ev?'<b>本步驟另外驗的指令與輸出</b><pre>'+esc(r.ev)+'</pre>':'';
    (r.ref?r.ref.split(' '):[]).forEach(function(id){ev+='<b>檢查表 '+esc(id)+' 的指令與輸出</b><pre>'+esc(out[id]||'（無指令輸出，或這次沒執行該區）')+'</pre>'});
    h+='<tr class="det"><td></td><td colspan="7">'+(ev||'<span class="note">本步驟不檢查</span>')+'</td></tr>'}});
  $('#stb tbody').innerHTML=h||'<tr><td colspan="8">沒有符合的項目</td></tr>';
  $$('#stb tr.row').forEach(function(tr){tr.onclick=function(){var n=+tr.dataset.n;sop[n]=!sop[n];sdraw()}});
- $$('#stb th').forEach(function(th){th.className=(th.dataset.k==='prod'?'c-prod':th.dataset.k==='uat'?'c-uat':'')+(th.dataset.k===ssk?(ssd===1?' asc':' desc'):'')})}
+ $$('#stb th').forEach(function(th){th.className=(th.dataset.k==='prod'?'c-prod':th.dataset.k==='uat'?'c-uat':'')+(th.dataset.k===(env==='UAT'?'uat':'prod')?' envth':'')+(th.dataset.k===ssk?(ssd===1?' asc':' desc'):'')})}
 $$('#stb th').forEach(function(th){th.onclick=function(){if(ssk===th.dataset.k)ssd=-ssd;else{ssk=th.dataset.k;ssd=1}sdraw()}});
 sdraw();
-var sv=document.createElement('div');sv.className='verdict '+(sc.FAIL||sc.WARN||sc.NOTRUN?'v-ng':'v-ok');sv.style.cursor='pointer';
-sv.textContent='新機 SOP STEP 01～23：FAIL '+sc.FAIL+'、WARN '+sc.WARN+'、PASS '+sc.PASS+(sc.NOTRUN?'、未跑 '+sc.NOTRUN:'')+'（點我看「5 SOP STEP 01～23」分頁）';
-sv.onclick=function(){show('p5');SF=sc.FAIL?'FAIL':'ALL';sdraw()};$('#verdict').appendChild(sv);
+var COL={FAIL:'#C62828',WARN:'#F59E0B',PASS:'#0C6B37',INFO:'#1D4ED8',NA:'#64748B',NOTRUN:'#6D28D9'},TXT={WARN:'#3b2500'};
+var SYM={FAIL:'✕',WARN:'!',PASS:'✓',INFO:'i',NA:'–',NOTRUN:'?'};
+var LAB2={FAIL:'不合格',WARN:'注意',PASS:'合格',INFO:'待人工確認',NA:'不適用',NOTRUN:'未跑'};
+function drill(st,cat){show('p2');CF=cat||'';F=st||'ALL';draw();window.scrollTo(0,0)}
+var inf={};$$('.info div').forEach(function(d){var b=$('b',d);if(b)inf[b.textContent]=d.textContent.slice(b.textContent.length)});
+var hb=document.createElement('div');hb.className='hbadges';
+hb.innerHTML='<span class="hb env-'+env+'">'+(env==='UAT'?'測試機 UAT':'正式機 PROD')+'</span>'+['主機名','IP','機房','檢查時間'].map(function(k){return inf[k]?'<span class="hb"><small>'+k+'</small>'+esc(inf[k])+'</span>':''}).join('');
+$('header').appendChild(hb);
+var bad=cnt.FAIL+sc.FAIL,warn=cnt.WARN+sc.WARN+sc.NOTRUN,lv=bad?'ng':warn?'warn':'ok';
+$('#verdict').innerHTML='<div class="verdict v-'+lv+'"><div class="vbig">'+(bad?'不可上線':warn?'需確認後上線':'可以上線')+'</div><div class="vsub"><span data-go="chk">檢查表：FAIL '+cnt.FAIL+'｜WARN '+cnt.WARN+'｜待人工確認 '+cnt.INFO+' ›</span><span data-go="sop">SOP 23 步：FAIL '+sc.FAIL+'｜WARN '+sc.WARN+(sc.NOTRUN?'｜未跑 '+sc.NOTRUN:'')+' ›</span></div></div>';
+$('#verdict [data-go=chk]').onclick=function(){drill(cnt.FAIL?'FAIL':cnt.WARN?'WARN':'ALL','')};
+$('#verdict [data-go=sop]').onclick=function(){show('p5');SF=sc.FAIL?'FAIL':'ALL';sdraw();window.scrollTo(0,0)};
+var DS=['FAIL','WARN','PASS'],dt=0;DS.forEach(function(k){dt+=cnt[k]});
+var den=cnt.PASS+cnt.FAIL+cnt.WARN,rate=den?Math.round(cnt.PASS/den*100):null;
+var a0=0,arcs='';function pt(a){return (90+70*Math.sin(a)).toFixed(2)+' '+(90-70*Math.cos(a)).toFixed(2)}
+DS.forEach(function(k){if(!cnt[k])return;var a1=a0+cnt[k]/dt*2*Math.PI,t='<title>'+LAB2[k]+' '+cnt[k]+' 項（點我看明細）</title>';
+ arcs+=(cnt[k]===dt?'<circle r="70" cx="90" cy="90" fill="none" stroke="'+COL[k]+'" stroke-width="26" data-s="'+k+'">'+t+'</circle>':'<path d="M '+pt(a0)+' A 70 70 0 '+(a1-a0>Math.PI?1:0)+' 1 '+pt(a1)+'" fill="none" stroke="'+COL[k]+'" stroke-width="26" data-s="'+k+'">'+t+'</path>');a0=a1});
+var rc=lv==='ng'?COL.FAIL:lv==='warn'?'#B45309':COL.PASS;
+var donut='<svg class="donut" width="180" height="180" viewBox="0 0 180 180">'+(dt?arcs:'<circle r="70" cx="90" cy="90" fill="none" stroke="#e2e8f0" stroke-width="26"/>')+'<text x="90" y="88" text-anchor="middle" font-size="34" font-weight="bold" fill="'+(rate===null?'#64748B':rc)+'">'+(rate===null?'—':rate+'%')+'</text><text x="90" y="110" text-anchor="middle" font-size="11.5" fill="#475569">自動檢核通過率</text></svg>';
+var dnote='<div class="dnote">＝合格 ÷（合格＋不合格＋注意），圓環只畫這三種<br>待人工確認 '+cnt.INFO+' 項、不適用 '+cnt.NA+' 項不算進去'+(NWIN?'<br>另已排除 Windows 專用 '+NWIN+' 項':'')+'</div>';
+var G={},GO=[];D.forEach(function(r){if(r.win)return;if(!G[r.cat]){G[r.cat]={};GO.push(r.cat)}G[r.cat][r.st]=(G[r.cat][r.st]||0)+1});
+var BS=['FAIL','WARN','PASS','INFO','NA'];
+var bars=GO.map(function(g){var t=0;BS.forEach(function(k){t+=G[g][k]||0});var p=G[g].PASS||0,dn=p+(G[g].FAIL||0)+(G[g].WARN||0);
+ return '<div class="br"><div class="lbl" data-cat="'+esc(g)+'" title="看這區全部">'+esc(g)+'</div><div class="trk">'+BS.map(function(k){var v=G[g][k]||0,w=v/t*100;return v?'<div data-s="'+k+'" data-cat="'+esc(g)+'" style="width:'+w+'%;background:'+COL[k]+';color:'+(TXT[k]||'#fff')+'" title="'+esc(g)+'｜'+LAB2[k]+' '+v+' 項">'+(w>=8?SYM[k]+' '+v:'')+'</div>':''}).join('')+'</div><div class="pct'+(dn?'':' muted')+'">'+(dn?Math.round(p/dn*100)+'%':G[g].INFO?'待人工':'不適用')+'</div></div>'}).join('');
+var sg=S.map(function(r){return '<div data-n="'+r.n+'" class="g-'+r.st+'" style="background:'+COL[r.st]+';color:'+(TXT[r.st]||'#fff')+'" title="S'+('0'+r.n).slice(-2)+' STEP '+esc(r.step)+' '+esc(r.do)+'：'+LAB2[r.st]+'"><b>'+esc(r.step)+'</b><i>'+SYM[r.st]+'</i></div>'}).join('');
+var dash=document.createElement('div');dash.className='dash';
+dash.innerHTML='<div class="tile"><h3>整體結果</h3>'+donut+dnote+'</div><div class="tile"><h3>各檢查區（點色塊看明細，點區名看整區）</h3><div class="bars">'+bars+'</div>'+(S.length?'<h3 class="sgh">SOP 新機安裝 STEP 01～23（點格子看該步證據）</h3><div class="sopgrid">'+sg+'</div><div class="sleg">'+['FAIL','WARN','NOTRUN','PASS','INFO','NA'].filter(function(k){return sc[k]}).map(function(k){return '<span><i style="background:'+COL[k]+';color:'+(TXT[k]||'#fff')+'">'+SYM[k]+'</i>'+LAB2[k]+' '+sc[k]+'</span>'}).join('')+'</div>':'')+'</div>';
+var vd=$('#verdict'),cds=$('#cards');vd.parentNode.insertBefore(cds,vd.nextSibling);var tl=$('#todo');tl.parentNode.insertBefore(dash,tl.nextSibling);
+$$('.info div').forEach(function(d){var b=$('b',d);if(b&&/^(主機名|IP|機房|檢查時間|環境)$/.test(b.textContent))d.style.display='none'});
+$$('svg [data-s]',dash).forEach(function(e){e.style.cursor='pointer';e.onclick=function(){drill(e.getAttribute('data-s'),'')}});
+$$('.trk div',dash).forEach(function(e){e.onclick=function(){drill(e.dataset.s,e.dataset.cat)}});
+$$('.lbl',dash).forEach(function(e){e.onclick=function(){drill('ALL',e.dataset.cat)}});
+$$('.sopgrid div',dash).forEach(function(e){e.onclick=function(){var n=+e.dataset.n;show('p5');SF='ALL';sop[n]=true;sdraw();var tr=$('#stb tr.row[data-n="'+n+'"]');if(tr)tr.scrollIntoView({block:'center'})}});
+if(NWIN){var wn=document.createElement('p');wn.className='note winlist';
+ wn.textContent='已隱藏 Windows 專用項次（公司檢查表 Linux 欄為 N/A，不算進統計）：'+D.filter(function(r){return r.win}).map(function(r){return r.id}).join('、')+'，共 '+NWIN+' 項。勾選上方「顯示 Windows 專用項目」可列出。';
+ $('#p2').appendChild(wn);
+ var cn=document.createElement('p');cn.className='note';cn.textContent='以上數字已排除 Windows 專用 '+NWIN+' 項（Linux 不適用，項次見勾選表下方）。';cds.parentNode.insertBefore(cn,cds.nextSibling)}
+function navh(){document.documentElement.style.setProperty('--nav-h',$('nav').offsetHeight+'px')}navh();window.addEventListener('resize',navh);
+var FR=$$('#fcbd tr').map(function(tr,i){var c=$$('td',tr).map(function(td){return td.textContent});return {n:i+1,id:c[0],st:c[1],cat:c[2],name:c[3],desc:c[4],note:c[5],ev:c[6]}});
+var KB={};$$('#fcbkb tr').forEach(function(tr){var c=$$('td',tr).map(function(td){return td.textContent});KB[c[0]]={how:c[1],ver:c[2]}});
+var GR=null;try{var gj=$('#gcbref');if(gj)GR=JSON.parse(gj.textContent)}catch(e){GR=null}
+var fd=$('#fcbd'),fsrc=fd.getAttribute('data-src'),fos=fd.getAttribute('data-os'),fbad=fd.getAttribute('data-bad'),rerun=$('#fcbrerun').textContent;
+var FL={ALL:'全部',FAIL:'不合格',EXC:'例外已核准',WARN:'無法辨識',PASS:'合格'};
+var fc={ALL:FR.length,FAIL:0,EXC:0,WARN:0,PASS:0};FR.forEach(function(r){fc[r.st]=(fc[r.st]||0)+1});
+$('#fnote').innerHTML=FR.length?'FCB 報告：<b>'+esc(fsrc)+'</b>｜本機 '+esc(fos)+'｜共 '+FR.length+' 項'+(fc.EXC?'｜<b>生效例外 '+fc.EXC+' 項：'+esc(FR.filter(function(r){return r.st==='EXC'}).map(function(r){return r.id}).join('、'))+'</b>':'')+(fbad?'｜<b style="color:#C62828">核准清單有問題，未採用：'+esc(fbad)+'</b>':'')+'<br>'+(GR?'官方參考：'+esc(GR.src)+'（SHA256 '+esc(GR.sha256.slice(0,12))+'…）':'本機沒有官方參考檔 gcb_ref_rhel9.json，展開只看得到 FCB 報告內容；怎麼改請查 TWGCB-01-012 說明文件同一個項次')+(/^rhel 9/i.test(fos)||!/^(rhel|rocky|almalinux|centos)/i.test(fos)?'':'｜<b style="color:#B45309">本機不是 RHEL 9，官方基準是 RHEL 9 版，指令路徑可能不同，先在測試機驗證</b>'):'這次沒有 FCB 結果（沒跑第 2 區，或找不到 FCB 報告，見勾選表 2.8）。';
+$('#fcards').innerHTML=FR.length?['ALL','FAIL','EXC','WARN','PASS'].filter(function(k){return k==='ALL'||fc[k]}).map(function(k){return '<div class="card" data-s="'+(k==='EXC'?'NOTRUN':k)+'" data-f="'+k+'"><div class="n"><span class="st '+k+'">'+FL[k]+'</span> '+fc[k]+'</div><div class="t">'+(k==='ALL'?'點卡片篩選':'')+' ›</div></div>'}).join(''):'';
+var FF='ALL',fsk='n',fsd=1,fop={};
+$$('#fcards .card').forEach(function(c){c.onclick=function(){FF=c.dataset.f;fdraw()}});
+function fkey(r,k){if(k==='n')return r.n;if(k==='st')return ['FAIL','WARN','EXC','PASS'].indexOf(r.st);return (r[k]||'').toLowerCase()}
+function fdet(r){var g=GR&&GR.items[r.id],kb=KB[r.id],h='';
+ h+='<div class="fsec"><h5>① 怎麼檢查</h5><div>FCB 報告這一行：'+esc(r.id+'；'+r.cat+'；'+r.name)+(r.desc?'；'+esc(r.desc):'')+'</div>'+(g?'<div><b>官方說明（TWGCB 第 '+esc(g[5])+' 項）</b><pre>'+esc(g[2])+'</pre></div>':'')+(r.ev?'<div><b>本機 FCB 檢查腳本（/opt/fcb，前 40 行）</b><pre>'+esc(r.ev)+'</pre></div>':'')+'</div>';
+ h+='<div class="fsec"><h5>② 怎麼變更</h5>'+(g?'<pre>'+esc(g[3])+'</pre><div>GCB 設定值：<b>'+esc(g[4])+'</b></div>':kb?'<pre>'+esc(kb.how)+'</pre>':'<div class="note">官方 TWGCB 文件沒有這一項（或本機沒有參考檔），請依 Word SOP「FCB 強化檢核」章處理。</div>')+'<div class="note">先在測試機做、先備份設定檔；SSH、PAM、開機（GRUB）相關的改動要留一個已登入的 root 視窗，避免把自己鎖在外面。離線主機用本機 Satellite repo 安裝套件。</div></div>';
+ h+='<div class="fsec"><h5>③ 怎麼驗證</h5><pre>'+esc((kb?kb.ver+'\n':'')+'重跑 FCB：'+rerun+'\n看 '+(fsrc||'/tmp/FCB_<主機>_<IP>.txt')+' 裡 '+r.id+' 變成 Compliant，最後重跑本工具，2.8 與這一頁都要是合格')+'</pre></div>';
+ if(r.note)h='<div class="fnote2">'+esc(r.note)+'</div>'+h;return h}
+function fdraw(){$$('#fcards .card').forEach(function(c){c.classList.toggle('on',c.dataset.f===FF)});
+ var rows=FR.filter(function(r){return FF==='ALL'||r.st===FF}).sort(function(a,b){var x=fkey(a,fsk),y=fkey(b,fsk);return (x<y?-1:x>y?1:a.n-b.n)*fsd}),h='';
+ rows.forEach(function(r){h+='<tr class="row r-'+r.st+'" data-n="'+r.n+'"><td>F'+('00'+r.n).slice(-3)+'</td><td>'+esc(r.id)+'</td><td>'+esc(r.cat)+'</td><td>'+esc(r.name)+'</td><td><span class="st '+r.st+'">'+FL[r.st]+'</span></td><td>'+esc(r.note)+'</td></tr>';
+  if(fop[r.n])h+='<tr class="det"><td></td><td colspan="5">'+fdet(r)+'</td></tr>'});
+ $('#ftb tbody').innerHTML=h||'<tr><td colspan="6">沒有符合的項目</td></tr>';
+ $$('#ftb tr.row').forEach(function(tr){tr.onclick=function(){var n=+tr.dataset.n;fop[n]=!fop[n];fdraw()}});
+ $$('#ftb th').forEach(function(th){th.className=th.dataset.k===fsk?(fsd===1?'asc':'desc'):''})}
+$$('#ftb th').forEach(function(th){th.onclick=function(){if(fsk===th.dataset.k)fsd=-fsd;else{fsk=th.dataset.k;fsd=1}fdraw()}});
+fdraw();
+if(FR.length){var fs=document.createElement('span');fs.textContent='FCB 強化 '+FR.length+' 項：不合格 '+fc.FAIL+'｜例外已核准 '+fc.EXC+' ›';
+ fs.onclick=function(){show('p6');FF=fc.FAIL?'FAIL':'ALL';fdraw();window.scrollTo(0,0)};$('#verdict .vsub').appendChild(fs)}
+window.addEventListener('beforeprint',function(){CF='';F='ALL';draw();SF='ALL';sdraw();if(typeof fdraw==='function'){FF='ALL';fdraw()}});
 setF('ALL');
 })();
 </script></body></html>
@@ -1022,11 +1257,11 @@ run_selected() {   # $1 = 以空白分隔的區編號，例 "1 3 7"
     REV="$OUT_DIR/GoLive_Review_${HOST}_${DATE}.txt"
     FIX="$OUT_DIR/GoLive_Fix_${HOST}_${DATE}.sh"
     HTML="$OUT_DIR/GoLive_Report_${HOST}_${DATE}.html"
-    { echo "伺服器上線前檢查 v1.6.5 — ${HOST} — $(date '+%F %T')"; echo "OS: ${OS_NAME} (family=${OS_FAMILY})"
+    { echo "伺服器上線前檢查 v1.6.7 — ${HOST} — $(date '+%F %T')"; echo "OS: ${OS_NAME} (family=${OS_FAMILY})"
       echo "環境：$( [[ $GOLIVE_ENV == UAT ]] && echo 測試（UAT） || echo 正式（PROD） )"; echo "執行項目：$1"; } > "$RPT"
     if [[ -s ${FIXLOG:-} ]]; then { echo; echo "==================== 本次自動設定紀錄（以下檢查結果是設定後的）===================="; cat "$FIXLOG"; echo; } >> "$RPT"; fi
     resolve_site
-    echo -e "\n${C_B}伺服器上線前檢查 v1.6.5${C_0}  ${HOST}  ${OS_NAME}  [${OS_FAMILY}]"
+    echo -e "\n${C_B}伺服器上線前檢查 v1.6.7${C_0}  ${HOST}  ${OS_NAME}  [${OS_FAMILY}]"
     if [[ $HAS_SYSTEMD == 0 ]]; then
         rpt_item "0.1" "systemd"
         done_item "0.1" "systemd 環境" WARN "沒有 systemd，服務類判定（防火牆/自動更新/各服務）不可靠" "systemd" ""
@@ -1104,7 +1339,7 @@ letters_to_nums() {  # "137" → "1 3 7"
 draw_menu() {
     local i mark ptr
     printf '\033[H\033[2J'
-    echo -e "${C_B} 伺服器上線前檢查 v1.6.5${C_0}   主機 ${HOST}   ${OS_NAME} [${OS_FAMILY}]"
+    echo -e "${C_B} 伺服器上線前檢查 v1.6.7${C_0}   主機 ${HOST}   ${OS_NAME} [${OS_FAMILY}]"
     echo " ──────────────────────────────────────────────"
     for i in "${!MENU_KEYS[@]}"; do
         [[ ${SEL[$i]} == 1 ]] && mark="${C_G}[x]${C_0}" || mark="[ ]"
