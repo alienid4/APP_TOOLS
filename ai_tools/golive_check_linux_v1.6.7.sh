@@ -92,51 +92,65 @@ NTP_DEFAULT=$NTP_SERVER
 TIMEZONE="Asia/Taipei"                # 2.2  SOP STEP 10
 AP_ACCOUNTS=""                        # 5.4  AP 帳號；空白＝UID>=1000 且非系統帳號
 FCB_REPORT_GLOB="/tmp/FCB_*.txt /opt/fcb/FCB_*.txt /opt/fcb/*/FCB_*.txt /root/FCB_*.txt"  # 2026-12-02 測試機實查：fcbrhel.sh 把報告寫到 /tmp/FCB_<主機>_<IP>.txt
-FCB_MAX_AGE_DAYS=7                    # 2.8 FCB 報告最舊幾天內（排程每週一、四跑；v1.6.7 由 35 改 7）
+FCB_MAX_AGE_DAYS=7                    # 2.8 FCB 報告最舊幾天內（排程每週一、四跑；v1.6.7 由 35 改 7，超過＝不合格）
+FCB_MIN_ITEMS=50                      # 2.8 報告少於這麼多項＝殘缺（RHEL 9 基準約 300 項）
 # ---- FCB 例外（v1.6.7）----
-# 候選：寫在腳本裡（版本控管、可審）。格式「OS 版本正則|FCB 項次|理由|另驗函式」；另驗只能用下面白名單函式，不執行任意字串
-FCB_EXC_CAND=(
-    '^10(\.|$)|TWGCB-01-012-0144|RHEL 10 的 audit 套件沒有 /sbin/autrace（FCB 腳本找不到就判不過）；官方檢查指令本身帶 2>/dev/null，缺檔不算違規【待測試機驗證】|exc_audit_tools_root'
-)
+# 候選：寫在腳本裡（版本控管、可審），四個陣列同一個索引是一筆；OS＝「OS 家族 大版本」，另驗只能用下面白名單函式
+FCB_CAND_OS=(  'rhel 10' )
+FCB_CAND_ID=(  'TWGCB-01-012-0144' )
+FCB_CAND_WHY=( 'RHEL 10 的 audit 套件沒有 /sbin/autrace（FCB 腳本找不到就判不過）；官方檢查指令本身帶 2>/dev/null，缺檔不算違規【待測試機驗證】' )
+FCB_CAND_FN=(  'exc_audit_tools_root' )
 # 核准：放 golive_site.conf（公司內部、不進 git），一行一筆
-#   FCB_EXC_APPROVED=( 'FCB 項次|主機名(可用 * ?)|OS 版本正則|簽核單號|核准人|到期日 YYYY-MM-DD' )
+#   FCB_EXC_APPROVED=( 'FCB 項次|主機名(可用 * ?)|OS(比對「ID 版本」，可用 * ?，例 rhel 10.*)|簽核單號|核准人|到期日 YYYY-MM-DD' )
 declare -p FCB_EXC_APPROVED &>/dev/null || FCB_EXC_APPROVED=()
-FCB_APPR_TXT=""; FCB_APPR_BAD=""
-fcb_approved() {   # $1=項次；命中且未過期、主機與 OS 版本都符合 → 0，並把說明放 FCB_APPR_TXT
-    local e id hg ov no who exp today; today=$(date +%F); FCB_APPR_TXT=""
+FCB_APPR_TXT=""; FCB_APPR_BAD=""; FCB_TODAY=$(date +%F)
+fcb_approved() {   # $1=項次；先比主機與 OS，再驗格式與到期；命中 → 0，說明放 FCB_APPR_TXT
+    local e id hg ov no who exp; FCB_APPR_TXT=""
     for e in "${FCB_EXC_APPROVED[@]}"; do
         IFS='|' read -r id hg ov no who exp <<<"$e"
         [[ $id == "$1" ]] || continue
-        if [[ -z $hg || -z $ov || -z $no || -z $who || ! $exp =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then FCB_APPR_BAD+="$id(格式不全) "; continue; fi
-        [[ $exp < $today ]] && { FCB_APPR_BAD+="$id(已過期 $exp) "; continue; }
         # shellcheck disable=SC2053
-        [[ $HOST == $hg ]] || continue
-        [[ $OS_FULLVER =~ $ov ]] || continue
+        [[ -n $hg && ${HOST,,} == ${hg,,} ]] || continue
+        # shellcheck disable=SC2053
+        [[ -n $ov && "${OS_TYPE,,} $OS_FULLVER" == ${ov,,} ]] || continue
+        if [[ -z $no || -z $who || ! $exp =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ || $(date -d "$exp" +%F 2>/dev/null) != "$exp" ]]; then FCB_APPR_BAD+="$id(格式不全或日期不對) "; continue; fi
+        [[ $GOLIVE_ENV != UAT && $hg == "*" ]] && { FCB_APPR_BAD+="$id(正式機不可用 * 當主機範圍) "; continue; }
+        [[ $exp < $FCB_TODAY ]] && { FCB_APPR_BAD+="$id(已過期 $exp) "; continue; }
         FCB_APPR_TXT="簽核 $no／$who／到期 $exp"; return 0
     done
     return 1
 }
-fcb_candidate() {  # $1=項次；本機 OS 版本有對應候選 → 印出整行
-    local e; for e in "${FCB_EXC_CAND[@]}"; do
-        [[ $(cut -d'|' -f2 <<<"$e") == "$1" && $OS_FULLVER =~ ${e%%|*} ]] && { echo "$e"; return 0; }
+fcb_candidate() {  # $1=項次；本機 OS 家族＋大版本有對應候選 → 回傳索引（印出），否則 1
+    local i; for i in "${!FCB_CAND_ID[@]}"; do
+        [[ ${FCB_CAND_ID[$i]} == "$1" && ${FCB_CAND_OS[$i]} == "$OS_FAMILY $OS_VER" ]] && { echo "$i"; return 0; }
     done; return 1
 }
-exc_audit_tools_root() {   # 稽核工具（存在的）都要 root:root，且 audit 要裝好（auditctl 在）
+exc_audit_tools_root() {   # audit 核心工具都要在、都 root:root（只豁免 autrace 不存在）
     local f bad=""
-    [[ -e /sbin/auditctl ]] || bad+="沒有 /sbin/auditctl（audit 沒裝） "
+    for f in /sbin/auditctl /sbin/auditd /sbin/ausearch /sbin/aureport /sbin/augenrules; do [[ -x $f ]] || bad+="缺 $f "; done
     for f in /sbin/auditctl /sbin/aureport /sbin/ausearch /sbin/autrace /sbin/auditd /sbin/audisp-remote /sbin/audisp-syslog /sbin/augenrules /sbin/rsyslogd; do
         [[ -e $f ]] || continue; [[ $(stat -Lc '%U:%G' "$f") == root:root ]] || bad+="$f=$(stat -Lc '%U:%G' "$f") "
     done
-    [[ -z $bad ]] && { echo "存在的稽核工具都是 root:root"; return 0; }; echo "$bad"; return 1
+    [[ -z $bad ]] && { echo "audit 核心工具都在且為 root:root"; return 0; }; echo "$bad"; return 1
 }
 fcb_verify() { case $1 in exc_audit_tools_root) exc_audit_tools_root ;; *) echo "未知的另驗函式 $1"; return 1 ;; esac; }
-# 公司自訂 FCB 項（官方 TWGCB 文件沒有）的怎麼改／怎麼驗：項次|怎麼變更|怎麼驗證
-FCB_KB=(
-    'FCB-01-002-0017|停用 Ctrl-Alt-Del 重開機：RHEL 10 預設沒有 /etc/systemd/system.conf，FCB 腳本讀不到就判不過。執行：grep -q "^CtrlAltDelBurstAction=none" /etc/systemd/system.conf 2>/dev/null || echo "CtrlAltDelBurstAction=none" >> /etc/systemd/system.conf; systemctl daemon-reexec；再 systemctl mask ctrl-alt-del.target|grep CtrlAltDelBurstAction /etc/systemd/system.conf 要有 =none；systemctl is-enabled ctrl-alt-del.target 要是 masked；重跑 FCB 後該項變 Compliant'
-)
+fcb_trusted() {    # $1=檔案：一般檔、非連結、root 擁有、群組與其他人不可寫
+    [[ -f $1 && ! -L $1 && $(stat -c %U "$1") == root ]] || return 1
+    local m; m=$(stat -c %A "$1"); [[ ${m:5:1} != w && ${m:8:1} != w ]]
+}
+# 公司自訂 FCB 項（官方 TWGCB 文件沒有）：三個陣列同索引
+FCB_KB_ID=(  'FCB-01-002-0017' )
+FCB_KB_HOW=( '停用 Ctrl-Alt-Del 重開機（RHEL 10 預設沒有 /etc/systemd/system.conf，FCB 腳本讀不到就判不過）：
+[ -f /etc/systemd/system.conf ] || printf "[Manager]\n" > /etc/systemd/system.conf
+grep -q "^CtrlAltDelBurstAction=none" /etc/systemd/system.conf || echo "CtrlAltDelBurstAction=none" >> /etc/systemd/system.conf
+systemctl mask ctrl-alt-del.target
+systemctl daemon-reexec' )
+FCB_KB_VER=( 'grep -E "^\[Manager\]|^CtrlAltDelBurstAction" /etc/systemd/system.conf 要有 [Manager] 與 CtrlAltDelBurstAction=none；systemctl is-enabled ctrl-alt-del.target 要是 masked' )
 GCB_REF="$SCRIPT_DIR/gcb_ref_rhel9.json"   # TWGCB-01-012 官方說明文件轉檔（公司內部才有；沒有時第 6 頁只顯示項次）
-FCB_RERUN='/usr/bin/flock -w 0 /root/cronjob/logs/fcbrhel.lock sh /opt/fcb/fcbrhel.sh > /root/cronjob/logs/fcbrhel.log 2>&1'
-F_ID=(); F_ST=(); F_CAT=(); F_NAME=(); F_DESC=(); F_NOTE=(); F_EV=(); FCB_SRC=""
+# 重跑 FCB：先確認 /opt/fcb 與 fcbrhel.sh 是 root 的、別人不可寫，才以 root 執行
+FCB_RERUN='[ -f /opt/fcb/fcbrhel.sh ] && [ ! -L /opt/fcb/fcbrhel.sh ] && [ "$(stat -c %U /opt/fcb/fcbrhel.sh)" = root ] && [ "$(stat -c %U /opt/fcb)" = root ] && ! stat -c %A /opt/fcb /opt/fcb/fcbrhel.sh | cut -c6,9 | grep -q w && mkdir -p /root/cronjob/logs && /usr/bin/flock -w 0 /root/cronjob/logs/fcbrhel.lock sh /opt/fcb/fcbrhel.sh > /root/cronjob/logs/fcbrhel.log 2>&1'
+F_ID=(); F_ST=(); F_CAT=(); F_NAME=(); F_DESC=(); F_NOTE=(); F_EV=(); FCB_SRC=""; FCB_SUSPECT=""
+hv() { local s=$2 a='&amp;' l='&lt;' g='&gt;' q='&quot;'; s=${s//&/"$a"}; s=${s//</"$l"}; s=${s//>/"$g"}; s=${s//\"/"$q"}; printf -v "$1" '%s' "$s"; }   # 不 fork 的 HTML 跳脫
 TLS_PORTS="443 8443"                  # 11.4 要測 TLS 舊版的本機 port
 
 # 套件清單（SOP STEP 08/23 + Word Telnet/FTP Client）
@@ -553,60 +567,80 @@ else
 fi
 
 rpt_item "2.8" "FCB 最新報告 Non-Compliant（補充）"
-    # v1.6.7：逐項解析 FCB 報告（全部項目給 HTML 第 6 頁），例外判定與 2.8 共用同一份結果
-    FCB_RERUN='/usr/bin/flock -w 0 /root/cronjob/logs/fcbrhel.lock sh /opt/fcb/fcbrhel.sh > /root/cronjob/logs/fcbrhel.log 2>&1'
-    F_ID=(); F_ST=(); F_CAT=(); F_NAME=(); F_DESC=(); F_NOTE=(); F_EV=(); FCB_SRC=""
-    FCB_LATEST=""
-    for _f in $(ls -t $FCB_REPORT_GLOB 2>/dev/null); do [[ -f $_f && ! -L $_f ]] && { FCB_LATEST=$_f; break; }; done
+    # v1.6.7：逐項解析 FCB 報告（全部項目給 HTML 第 6 頁），例外判定與 2.8／結論共用同一份結果
+    F_ID=(); F_ST=(); F_CAT=(); F_NAME=(); F_DESC=(); F_NOTE=(); F_EV=(); FCB_SRC=""; FCB_SUSPECT=""; FCB_APPR_BAD=""
+    FCB_LATEST=""; _best=0; _hs=${HOST%%.*}; _ips=" $(hostname -I 2>/dev/null) "
+    shopt -s nullglob; _fl=( $FCB_REPORT_GLOB ); shopt -u nullglob
+    for _f in "${_fl[@]}"; do
+        _bn=${_f##*/}; _mine=0
+        [[ ${_bn,,} == *"${_hs,,}"* ]] && _mine=1
+        for _ip in $_ips; do [[ $_bn == *"_${_ip}."* || $_bn == *"_${_ip}_"* ]] && _mine=1; done
+        if ! fcb_trusted "$_f"; then FCB_SUSPECT+="$_f（非 root／可被他人改寫／連結） "; continue; fi
+        (( _mine )) || { FCB_SUSPECT+="$_f（不是本機 ${_hs} 的報告） "; continue; }
+        _mt=$(stat -c %Y "$_f"); (( _mt > _best )) && { _best=$_mt; FCB_LATEST=$_f; }
+    done
+    [[ -n $FCB_SUSPECT ]] && echo "（略過的 FCB 報告：$FCB_SUSPECT）" >> "$RPT"
     if [[ -z $FCB_LATEST ]]; then
-        echo "（找不到 FCB 報告：$FCB_REPORT_GLOB）" >> "$RPT"
-        if [[ $OS_FAMILY == deb ]]; then done_item "2.8" "FCB 報告（補充）" WARN "Debian 系無 FCB 報告，2.1 密碼/鎖定請人工確認" "人工確認" ""
-        else done_item "2.8" "FCB 報告（補充）" FAIL "找不到 FCB 報告（新機不用等排程，先手動跑一次）" "有報告且 0 筆 Non" "[ -f /opt/fcb/fcbrhel.sh ] && mkdir -p /root/cronjob/logs && $FCB_RERUN"; fi
-    elif [[ $(stat -c %U "$FCB_LATEST") != root ]]; then
-        echo "（FCB 報告 $FCB_LATEST 不是 root 擁有，不採信）" >> "$RPT"
-        done_item "2.8" "FCB 報告（補充）" FAIL "報告 $FCB_LATEST 擁有者不是 root，不採信" "root 產生的報告" "$FCB_RERUN"
+        echo "（找不到本機可信的 FCB 報告：$FCB_REPORT_GLOB）" >> "$RPT"
+        if [[ $OS_FAMILY == deb && -z $FCB_SUSPECT ]]; then done_item "2.8" "FCB 報告（補充）" WARN "Debian 系無 FCB 報告，2.1 密碼/鎖定請人工確認" "人工確認" ""
+        elif [[ -n $FCB_SUSPECT ]]; then done_item "2.8" "FCB 報告（補充）" FAIL "沒有本機可信的 FCB 報告；略過：$FCB_SUSPECT" "root 產生、本機的報告" "# 先查明可疑報告來源，再手動重跑：$FCB_RERUN"
+        else done_item "2.8" "FCB 報告（補充）" FAIL "找不到 FCB 報告（新機不用等排程，先手動跑一次）" "有報告且 0 筆不合格" "$FCB_RERUN"; fi
     else
         FCB_SRC=$FCB_LATEST
-        AGE=$(( ( $(date +%s) - $(stat -c %Y "$FCB_LATEST") ) / 86400 ))
-        rpt_cmd "grep -c ';' ${FCB_LATEST@Q}" "grep Non-Compliant ${FCB_LATEST@Q}"
+        AGE_S=$(( $(date +%s) - _best )); AGE=$(( AGE_S / 86400 ))
+        rpt_cmd "ls -l ${FCB_LATEST@Q}" "grep Non-Compliant ${FCB_LATEST@Q}"
         echo "（報告：$FCB_LATEST，$AGE 天前；本機 $OS_TYPE $OS_FULLVER）" >> "$RPT"
+        [[ $OS_FAMILY == rhel && $OS_VER != 9 ]] && echo "（注意：本機不是 RHEL 9，FCB 與官方基準都是 RHEL 9 版，指令路徑可能不同，先在測試機驗證）" >> "$RPT"
         n_fail=0; n_exc=0; n_err=0; n_cand=0; failist=""; exclist=""; stale=""
         while IFS= read -r _l || [[ -n $_l ]]; do
             _l=${_l%$'\r'}; [[ $_l == *";"* ]] || continue
-            _id=${_l%%;*}; _r=${_l#*;}; _s=${_r%%;*}; _r=${_r#*;}
-            [[ $_id =~ ^(TWGCB|FCB)-[0-9A-Za-z-]+$ ]] || continue          # 標題列、摘要列略過
-            _c=${_r%%;*}; _r=${_r#*;}; _n=${_r%%;*}; [[ $_r == *";"* ]] && _d=${_r#*;} || _d=""
-            _note=""; _ev=""; _appr=""; _cand=""
-            if fcb_approved "$_id"; then _appr=$FCB_APPR_TXT; fi
-            _cand=$(fcb_candidate "$_id")
-            case $_s in
-                Compliant) _st=PASS; [[ -n $_appr ]] && { _note="已合格，核准例外可移除（$_appr）"; stale+="$_id "; } ;;
-                Non-Compliant)
-                    _ev=$(grep -rl --include='*' -- "$_id" /opt/fcb 2>/dev/null | head -2 | while read -r _x; do echo "### $_x"; head -40 "$_x"; done)
-                    if [[ -n $_appr && -n $_cand ]]; then
-                        if _vo=$(fcb_verify "${_cand##*|}" 2>&1); then _st=EXC; _note="例外已核准（$_appr）；另驗通過：$_vo"; ((n_exc++)); exclist+="$_id "
-                        else _st=FAIL; _note="例外已核准但另驗沒過：$_vo"; ((n_fail++)); failist+="$_id ${_n} 、"; fi
-                    elif [[ -n $_appr ]]; then _st=FAIL; _note="核准清單有，但不在本版例外候選內（$OS_TYPE $OS_FULLVER），不採用"; ((n_fail++)); failist+="$_id ${_n} 、"
-                    elif [[ -n $_cand ]]; then _st=FAIL; _note="可申請例外：$(cut -d'|' -f3 <<<"$_cand")（核准前仍算不合格）"; ((n_fail++)); ((n_cand++)); failist+="$_id ${_n} 、"
-                    else _st=FAIL; ((n_fail++)); failist+="$_id ${_n} 、"; fi ;;
-                *) _st=WARN; _note="報告結果欄無法辨識：$_s"; ((n_err++)) ;;
-            esac
+            _id=${_l%%;*}; _id=${_id//[[:space:]]/}
+            if [[ ! $_id =~ ^(TWGCB|FCB)-[0-9A-Za-z-]+$ ]]; then        # 標題列、摘要列略過；看起來像結果卻不是正常項次 → 記異常
+                _re=';[[:space:]]*(Non-)?Compliant[[:space:]]*;'
+                [[ $_l =~ $_re ]] && { ((n_err++)); echo "  - [WARN] 無法辨識的項次列：$_l" >> "$RPT"; }
+                continue
+            fi
+            IFS=';' read -r _x _s _c _n _d <<<"$_l"
+            _s=${_s#"${_s%%[![:space:]]*}"}; _s=${_s%"${_s##*[![:space:]]}"}
+            _note=""; _ev=""; _appr=""; _ci=""
+            if [[ -z $_n ]]; then _st=WARN; _note="這一行欄位不足（殘缺）：$_l"; ((n_err++))
+            else
+                fcb_approved "$_id" && _appr=$FCB_APPR_TXT
+                _ci=$(fcb_candidate "$_id")
+                case $_s in
+                    Compliant) _st=PASS; [[ -n $_appr ]] && { _note="已合格，核准例外可移除（$_appr）"; stale+="$_id "; } ;;
+                    Non-Compliant)
+                        _ev=$(grep -rIl --include='*.sh' --include='*.ksh' -- "$_id" /opt/fcb 2>/dev/null | head -2 | while IFS= read -r _x; do echo "### $_x"; grep -n -m1 -A20 -- "$_id" "$_x" | head -21; done)
+                        if [[ -n $_appr && -n $_ci ]]; then
+                            if _vo=$(fcb_verify "${FCB_CAND_FN[$_ci]}" 2>&1); then _st=EXC; _note="例外已核准（$_appr）；另驗通過：$_vo"; ((n_exc++)); exclist+="$_id（$_appr） "
+                            else _st=FAIL; _note="例外已核准但另驗沒過：$_vo"; ((n_fail++)); failist+="$_id ${_n}、"; fi
+                        elif [[ -n $_appr ]]; then _st=FAIL; _note="核准清單有，但不在本版例外候選內（$OS_FAMILY $OS_VER），不採用"; ((n_fail++)); failist+="$_id ${_n}、"
+                        elif [[ -n $_ci ]]; then _st=FAIL; _note="可申請例外：${FCB_CAND_WHY[$_ci]}（核准前仍算不合格）"; ((n_fail++)); ((n_cand++)); failist+="$_id ${_n}、"
+                        else _st=FAIL; ((n_fail++)); failist+="$_id ${_n}、"; fi ;;
+                    *) _st=WARN; _note="報告結果欄無法辨識：$_s（請人工確認）"; ((n_err++)) ;;
+                esac
+            fi
             F_ID+=("$_id"); F_ST+=("$_st"); F_CAT+=("$_c"); F_NAME+=("$_n"); F_DESC+=("$_d"); F_NOTE+=("$_note"); F_EV+=("$_ev")
             [[ $_st != PASS ]] && echo "  - [$_st] $_id $_n ${_note:+｜$_note}" >> "$RPT"
         done < "$FCB_LATEST"
         failist=${failist%、}
         _sum="共 ${#F_ID[@]} 項：不合格 $n_fail（可申請例外 $n_cand）、例外已核准 $n_exc、無法辨識 $n_err；報告 $AGE 天前"
         echo "（$_sum）" >> "$RPT"
+        [[ -n $exclist ]] && echo "（生效例外：$exclist）" >> "$RPT"
         [[ -n $stale ]] && echo "（已合格的核准例外可從 golive_site.conf 移除：$stale）" >> "$RPT"
         [[ -n $FCB_APPR_BAD ]] && echo "（golive_site.conf 核准清單有問題、未採用：$FCB_APPR_BAD）" >> "$RPT"
-        if [[ ${#F_ID[@]} -eq 0 ]]; then
-            done_item "2.8" "FCB 報告（補充）" FAIL "報告 $FCB_LATEST 讀不到任何項目（格式不符或檔案殘缺）" "完整報告" "$FCB_RERUN"
+        if (( AGE_S < -300 )); then
+            done_item "2.8" "FCB 報告（補充）" FAIL "報告時間在未來（$FCB_LATEST），不採信" "正常時間的報告" "# 先查主機時間與報告來源，再手動重跑：$FCB_RERUN"
+        elif (( ${#F_ID[@]} < FCB_MIN_ITEMS )); then
+            done_item "2.8" "FCB 報告（補充）" FAIL "報告只有 ${#F_ID[@]} 項（少於 $FCB_MIN_ITEMS，可能殘缺）" "完整報告" "$FCB_RERUN"
         elif (( n_fail > 0 )); then
-            done_item "2.8" "FCB 報告（補充）" FAIL "$_sum：$failist" "不合格 0（已核准例外除外）" "# 每項怎麼改見 HTML「6 FCB 強化」分頁與 SOP；改完重跑：$FCB_RERUN"
-        elif (( n_err > 0 || AGE > FCB_MAX_AGE_DAYS )); then
-            done_item "2.8" "FCB 報告（補充）" WARN "$_sum" "$FCB_MAX_AGE_DAYS 天內且全部可辨識" "$FCB_RERUN  # 重跑取得新報告"
+            done_item "2.8" "FCB 報告（補充）" FAIL "$_sum：$failist${exclist:+；生效例外：$exclist}" "不合格 0（已核准例外除外）" "# 每項怎麼改見 HTML「6 FCB 強化」分頁與 SOP 6.8；改完重跑：$FCB_RERUN"
+        elif (( AGE > FCB_MAX_AGE_DAYS )); then
+            done_item "2.8" "FCB 報告（補充）" FAIL "報告 $AGE 天前（超過 $FCB_MAX_AGE_DAYS 天）" "$FCB_MAX_AGE_DAYS 天內" "$FCB_RERUN"
+        elif (( n_err > 0 )); then
+            done_item "2.8" "FCB 報告（補充）" WARN "$_sum${exclist:+；生效例外：$exclist}" "全部可辨識" "# 人工確認無法辨識的列"
         else
-            done_item "2.8" "FCB 報告（補充）" PASS "$_sum${exclist:+（例外：$exclist）}" "不合格 0（已核准例外除外）" ""
+            done_item "2.8" "FCB 報告（補充）" PASS "$_sum${exclist:+；生效例外：$exclist}" "不合格 0（已核准例外除外）" ""
         fi
     fi
 }
@@ -946,14 +980,17 @@ H1
         echo "<tr><td>$(h_esc "${S_STEP[$i]}")</td><td>$(h_esc "${S_DO[$i]}")</td><td>$(h_esc "${S_PROD[$i]}")</td><td>$(h_esc "${S_UAT[$i]}")</td><td>$(h_esc "$(sed -E 's/:[^ ]*//g' <<<"${S_REF[$i]}")")</td><td>$(h_esc "${S_ST[$i]}")</td><td>$(h_esc "${S_VAL[$i]}")</td><td>$(h_esc "${S_EV[$i]}")</td></tr>"
     done
     echo '</table>'
-    echo "<table id=\"fcbd\" data-src=\"$(h_esc "$FCB_SRC")\" data-os=\"$(h_esc "$OS_TYPE $OS_FULLVER")\" data-bad=\"$(h_esc "$FCB_APPR_BAD")\">"
+    local _h1 _h2 _h3 _h4 _h5 _h6 _h7 _cs
+    _cs=$(sha256sum "$SITE_CONF" 2>/dev/null | cut -c1-64)
+    echo "<table id=\"fcbd\" data-src=\"$(h_esc "$FCB_SRC")\" data-os=\"$(h_esc "$OS_TYPE $OS_FULLVER")\" data-bad=\"$(h_esc "$FCB_APPR_BAD")\" data-sus=\"$(h_esc "$FCB_SUSPECT")\" data-conf=\"$_cs\">"
     for i in "${!F_ID[@]}"; do
-        echo "<tr><td>$(h_esc "${F_ID[$i]}")</td><td>$(h_esc "${F_ST[$i]}")</td><td>$(h_esc "${F_CAT[$i]}")</td><td>$(h_esc "${F_NAME[$i]}")</td><td>$(h_esc "${F_DESC[$i]}")</td><td>$(h_esc "${F_NOTE[$i]}")</td><td>$(h_esc "${F_EV[$i]}")</td></tr>"
+        hv _h1 "${F_ID[$i]}"; hv _h2 "${F_ST[$i]}"; hv _h3 "${F_CAT[$i]}"; hv _h4 "${F_NAME[$i]}"; hv _h5 "${F_DESC[$i]}"; hv _h6 "${F_NOTE[$i]}"; hv _h7 "${F_EV[$i]}"
+        echo "<tr><td>$_h1</td><td>$_h2</td><td>$_h3</td><td>$_h4</td><td>$_h5</td><td>$_h6</td><td>$_h7</td></tr>"
     done
     echo '</table><table id="fcbkb">'
-    for i in "${!FCB_KB[@]}"; do IFS='|' read -r _a _b _c <<<"${FCB_KB[$i]}"; echo "<tr><td>$(h_esc "$_a")</td><td>$(h_esc "$_b")</td><td>$(h_esc "$_c")</td></tr>"; done
+    for i in "${!FCB_KB_ID[@]}"; do hv _h1 "${FCB_KB_ID[$i]}"; hv _h2 "${FCB_KB_HOW[$i]}"; hv _h3 "${FCB_KB_VER[$i]}"; echo "<tr><td>$_h1</td><td>$_h2</td><td>$_h3</td></tr>"; done
     echo "</table><span id=\"fcbrerun\" hidden>$(h_esc "$FCB_RERUN")</span>"
-    if [[ -f $GCB_REF && ! -L $GCB_REF ]]; then echo '<script type="application/json" id="gcbref">'; sed 's#</#<\\/#g' "$GCB_REF"; echo '</script>'; fi
+    if fcb_trusted "$GCB_REF"; then echo '<script type="application/json" id="gcbref">'; sed -e 's#</#<\\/#g' -e 's#<!--#\\u003c!--#g' "$GCB_REF"; echo '</script>'; fi
     echo '<ol id="cats">'
     for i in "${!MENU_NAME[@]}"; do echo "<li>$(h_esc "${MENU_NAME[$i]}")</li>"; done
     echo '</ol><table id="data">'
@@ -1071,15 +1108,16 @@ function navh(){document.documentElement.style.setProperty('--nav-h',$('nav').of
 var FR=$$('#fcbd tr').map(function(tr,i){var c=$$('td',tr).map(function(td){return td.textContent});return {n:i+1,id:c[0],st:c[1],cat:c[2],name:c[3],desc:c[4],note:c[5],ev:c[6]}});
 var KB={};$$('#fcbkb tr').forEach(function(tr){var c=$$('td',tr).map(function(td){return td.textContent});KB[c[0]]={how:c[1],ver:c[2]}});
 var GR=null;try{var gj=$('#gcbref');if(gj)GR=JSON.parse(gj.textContent)}catch(e){GR=null}
-var fd=$('#fcbd'),fsrc=fd.getAttribute('data-src'),fos=fd.getAttribute('data-os'),fbad=fd.getAttribute('data-bad'),rerun=$('#fcbrerun').textContent;
+if(!(GR&&GR.items&&typeof GR.items==='object'&&typeof GR.sha256==='string'&&typeof GR.src==='string'))GR=null;
+var fd=$('#fcbd'),fsrc=fd.getAttribute('data-src'),fos=fd.getAttribute('data-os'),fbad=fd.getAttribute('data-bad'),fconf=fd.getAttribute('data-conf')||'',fsus=fd.getAttribute('data-sus')||'',rerun=$('#fcbrerun').textContent;
 var FL={ALL:'全部',FAIL:'不合格',EXC:'例外已核准',WARN:'無法辨識',PASS:'合格'};
 var fc={ALL:FR.length,FAIL:0,EXC:0,WARN:0,PASS:0};FR.forEach(function(r){fc[r.st]=(fc[r.st]||0)+1});
-$('#fnote').innerHTML=FR.length?'FCB 報告：<b>'+esc(fsrc)+'</b>｜本機 '+esc(fos)+'｜共 '+FR.length+' 項'+(fc.EXC?'｜<b>生效例外 '+fc.EXC+' 項：'+esc(FR.filter(function(r){return r.st==='EXC'}).map(function(r){return r.id}).join('、'))+'</b>':'')+(fbad?'｜<b style="color:#C62828">核准清單有問題，未採用：'+esc(fbad)+'</b>':'')+'<br>'+(GR?'官方參考：'+esc(GR.src)+'（SHA256 '+esc(GR.sha256.slice(0,12))+'…）':'本機沒有官方參考檔 gcb_ref_rhel9.json，展開只看得到 FCB 報告內容；怎麼改請查 TWGCB-01-012 說明文件同一個項次')+(/^rhel 9/i.test(fos)||!/^(rhel|rocky|almalinux|centos)/i.test(fos)?'':'｜<b style="color:#B45309">本機不是 RHEL 9，官方基準是 RHEL 9 版，指令路徑可能不同，先在測試機驗證</b>'):'這次沒有 FCB 結果（沒跑第 2 區，或找不到 FCB 報告，見勾選表 2.8）。';
+$('#fnote').innerHTML=FR.length?'FCB 報告：<b>'+esc(fsrc)+'</b>｜本機 '+esc(fos)+'｜共 '+FR.length+' 項'+(fc.EXC?'<br><b>生效例外 '+fc.EXC+' 項：'+esc(FR.filter(function(r){return r.st==='EXC'}).map(function(r){return r.id+'：'+r.note.replace(/；另驗.*$/,'')}).join('、'))+'</b>':'')+(fsus?'<br><b style="color:#B45309">略過的 FCB 報告：'+esc(fsus)+'</b>':'')+(fconf?'<br>golive_site.conf SHA256：'+esc(fconf):'')+(fbad?'｜<b style="color:#C62828">核准清單有問題，未採用：'+esc(fbad)+'</b>':'')+'<br>'+(GR?'官方參考：'+esc(GR.src)+'（SHA256 '+esc(GR.sha256.slice(0,12))+'…）':'本機沒有官方參考檔 gcb_ref_rhel9.json，展開只看得到 FCB 報告內容；怎麼改請查 TWGCB-01-012 說明文件同一個項次')+(/^rhel 9/i.test(fos)||!/^(rhel|rocky|almalinux|centos|ol)/i.test(fos)?'':'｜<b style="color:#B45309">本機不是 RHEL 9，官方基準是 RHEL 9 版，指令路徑可能不同，先在測試機驗證</b>'):'這次沒有 FCB 結果（沒跑第 2 區，或找不到 FCB 報告，見勾選表 2.8）。';
 $('#fcards').innerHTML=FR.length?['ALL','FAIL','EXC','WARN','PASS'].filter(function(k){return k==='ALL'||fc[k]}).map(function(k){return '<div class="card" data-s="'+(k==='EXC'?'NOTRUN':k)+'" data-f="'+k+'"><div class="n"><span class="st '+k+'">'+FL[k]+'</span> '+fc[k]+'</div><div class="t">'+(k==='ALL'?'點卡片篩選':'')+' ›</div></div>'}).join(''):'';
 var FF='ALL',fsk='n',fsd=1,fop={};
 $$('#fcards .card').forEach(function(c){c.onclick=function(){FF=c.dataset.f;fdraw()}});
 function fkey(r,k){if(k==='n')return r.n;if(k==='st')return ['FAIL','WARN','EXC','PASS'].indexOf(r.st);return (r[k]||'').toLowerCase()}
-function fdet(r){var g=GR&&GR.items[r.id],kb=KB[r.id],h='';
+function fdet(r){var g=GR&&GR.items[r.id];if(!(g&&g.length>=6))g=null;var kb=KB[r.id],h='';
  h+='<div class="fsec"><h5>① 怎麼檢查</h5><div>FCB 報告這一行：'+esc(r.id+'；'+r.cat+'；'+r.name)+(r.desc?'；'+esc(r.desc):'')+'</div>'+(g?'<div><b>官方說明（TWGCB 第 '+esc(g[5])+' 項）</b><pre>'+esc(g[2])+'</pre></div>':'')+(r.ev?'<div><b>本機 FCB 檢查腳本（/opt/fcb，前 40 行）</b><pre>'+esc(r.ev)+'</pre></div>':'')+'</div>';
  h+='<div class="fsec"><h5>② 怎麼變更</h5>'+(g?'<pre>'+esc(g[3])+'</pre><div>GCB 設定值：<b>'+esc(g[4])+'</b></div>':kb?'<pre>'+esc(kb.how)+'</pre>':'<div class="note">官方 TWGCB 文件沒有這一項（或本機沒有參考檔），請依 Word SOP「FCB 強化檢核」章處理。</div>')+'<div class="note">先在測試機做、先備份設定檔；SSH、PAM、開機（GRUB）相關的改動要留一個已登入的 root 視窗，避免把自己鎖在外面。離線主機用本機 Satellite repo 安裝套件。</div></div>';
  h+='<div class="fsec"><h5>③ 怎麼驗證</h5><pre>'+esc((kb?kb.ver+'\n':'')+'重跑 FCB：'+rerun+'\n看 '+(fsrc||'/tmp/FCB_<主機>_<IP>.txt')+' 裡 '+r.id+' 變成 Compliant，最後重跑本工具，2.8 與這一頁都要是合格')+'</pre></div>';
@@ -1250,6 +1288,7 @@ declare -a SEL
 
 run_selected() {   # $1 = 以空白分隔的區編號，例 "1 3 7"
     R_ID=(); R_DESC=(); R_ST=(); R_VAL=(); R_EXP=(); R_FIX=()
+    F_ID=(); F_ST=(); F_CAT=(); F_NAME=(); F_DESC=(); F_NOTE=(); F_EV=(); FCB_SRC=""; FCB_SUSPECT=""; FCB_APPR_BAD=""
     CNT_PASS=0; CNT_FAIL=0; CNT_WARN=0; CNT_INFO=0; CNT_NA=0
     OUT_DIR=$(mktemp -d "/tmp/golive_${HOST}_$(date +%Y%m%d_%H%M%S)_XXXX") || { echo "無法建立輸出資料夾"; return 1; }
     chmod 700 "$OUT_DIR"
