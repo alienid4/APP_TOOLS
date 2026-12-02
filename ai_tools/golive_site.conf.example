@@ -1,0 +1,46 @@
+# ============================================================
+# golive_site.conf — 伺服器上線前檢查的「公司內部值」設定檔
+#   放在 golive_check_linux_v1.sh 同一個資料夾；腳本開頭自動讀入。
+#   ★ 本檔是空白範本；複製成 golive_site.conf 後填值。填好的檔含內部 IP／帳號／community，**不可放進任何 git repo**（.gitignore 已排除）。
+#   格式就是 bash：變數="值"；陣列一行一筆。改完可用 bash -n golive_site.conf 檢查語法。
+# ============================================================
+
+# ---- 校時／DNS ---------------------------------------------------------
+NTP_SERVER="<填入>"            # 2.1  機房查不到時的預設 NTP（SOP STEP 10）
+DNS_SEARCH="<填入>"           # 1.4  resolv.conf 的 search 網域
+CHRONY_MAXDIST="30.0"         # 2.3  chrony.conf 的 maxdistance（OneNote STEP 10）
+
+# ---- 機房：「機房|DNS(空白分隔)|NTP|ArcSight syslog」--------------------
+SITE_DNS_SETS=(
+    "<機房A>|<DNS1> <DNS2>|<NTP>|<ArcSight>"
+    "<機房B>|<DNS1> <DNS2>|<NTP>|<ArcSight>"
+)
+
+# ---- 網段 → 機房：「CIDR|機房」，取最長相符 ------------------------------
+#   來源：網段配置表 xlsx（IT戰情室_網段開通申請_全部網段.xlsx）。轉檔方式見本檔最下方。
+SITE_MAP=(
+    "<CIDR 例 x.x.x.0/24>|<機房A>"   # <用途>
+    "<CIDR>|<機房B>"
+)
+
+# ---- 其他內部值 ---------------------------------------------------------
+SMTP_SERVER="<填入>"          # 7.4  postfix relayhost（OneNote MAIL SERVER 頁）
+SNMP_COMMUNITY="<填入>"       # 3.1  SNMP rocommunity（SOP STEP 11）
+SYS_ACCOUNT="<填入>"           # 5.1  系統管理帳號（SOP STEP 15）
+SYS_UID="<填入>"                 # 5.1
+SYS_GID="<填入>"                 # 5.1
+SUID_SHELL="<填入>"           # 5.3  SUID shell 路徑（SOP STEP 16）
+MGMT_HOSTS="<填入>"           # 6.1  要 ssh-copy-id 到本機的管理主機（空白分隔）
+AV_PROC_REGEX="ds_agent|apexone|TmCCSF|tmsm"        # 9.1  防毒程序名（grep -E）；新主機 ps -ef 確認後再調整
+AV_INSTALL_HINT='<填入>'    # 9.1  找不到防毒時，Fix 檔提示的安裝檔位置
+
+# ============================================================
+# 網段表 xlsx → SITE_MAP 轉檔方式（到公司電腦上做，結果貼回上方 SITE_MAP=( … )）
+#   1. 開網段配置表 xlsx，留「網段(CIDR)」「機房」兩欄（另可留「正式/測試」「用途」當註解）。
+#   2. 另存成 CSV（UTF-8），例 sitemap.csv，欄位順序：CIDR,機房,用途
+#   3. 在有 Python 的電腦跑（Windows 用 py，Linux 用 python3）：
+#        py -c "import csv;[print(f'    \"{r[0].strip()}|{r[1].strip()}\"   # {r[2].strip() if len(r)>2 else \"\"}') for r in csv.reader(open('sitemap.csv',encoding='utf-8-sig')) if r and '/' in r[0]]"
+#      或 Linux：awk -F, '{sub(/\r$/,"")} NR>1 && $1 ~ /\// {gsub(/"/,"");printf "    \"%s|%s\"   # %s\n",$1,$2,$3}' sitemap.csv
+#   4. 輸出整段貼到 SITE_MAP=( 和 ) 中間。機房名稱要跟 SITE_DNS_SETS 第一欄一字不差，
+#      不在 SITE_DNS_SETS 的機房只會報「機房未知」（DNS 改判屬哪一地）。
+# ============================================================
