@@ -5,6 +5,7 @@
 #   v1.2 2026-12-02：依 Antigravity 檢核修 SELinux/TLS/FCB/sshd 誤判、/tmp 與 conf 權限、community 遮罩、選單 F3
 #   v1.3 2026-12-02：加 HTML 報告
 #   v1.4 2026-12-02：項次改成跟公司檢查表一樣（1 基本設定…7 其他）；報告每項「##項次 名稱」＋一行一個指令
+#   v1.4.1 2026-12-02：1.16 改看 subscription-manager status（註冊是一次性、不查排程）；2.7 查 fcbrhel.sh＋root crontab 排程＋/root/cronjob/logs
 #   依據 1：公司「伺服器上線前檢查表」Linux 欄
 #   依據 2：主機組「[SOP]新機安裝步驟」（2026-04-21 版 STEP 01~23）
 #   強化項目（密碼/鎖定）以 FCB 強化檢核報告為準（2.1 只收集，判定看 2.8）
@@ -168,6 +169,7 @@ pkg_ok() {
 }
 listening()   { ss -Htln 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]$1\$"; }
 conf_lines()  { grep -Ev '^\s*(#|$)' "$@" 2>/dev/null; }
+root_cron_has() { crontab -l -u root 2>/dev/null | grep -Ev '^\s*(#|$)' | grep -qF -- "$1"; }   # root 的 crontab -l 有沒有引用某路徑
 
 # 依本機 IP 找地點（最長前綴相符）→ SITE_NAME / SITE_DNS / SITE_NTP
 ip2int() { local a b c d; IFS=. read -r a b c d <<<"$1"; echo $(( (10#$a<<24)+(10#$b<<16)+(10#$c<<8)+10#$d )); }
@@ -361,11 +363,15 @@ else
 fi
 
 rpt_item "1.16" "註冊（有版權）"
+# Satellite 註冊是一次性動作（register_satellite.sh 內沒有 cron，2026-12-02 測試機實查），只看目前註冊狀態
 if [[ $OS_FAMILY == rhel ]] && command -v subscription-manager >/dev/null; then
-    rpt_cmd "subscription-manager identity" "subscription-manager release --show" "dnf repolist"
-    if subscription-manager identity >/dev/null 2>&1; then
-        done_item "1.16" "註冊（Satellite）" PASS "已註冊" "已註冊" ""
-    else done_item "1.16" "註冊（Satellite）" FAIL "未註冊" "已註冊" "# 照 SOP STEP 21 執行 register_satellite.sh"; fi
+    rpt_cmd "subscription-manager status" "ls -l /opt/register_satellite/register_satellite.sh"
+    SMS=$(subscription-manager status 2>&1); SMO=$(awk -F: '/Overall Status/{gsub(/^ +| +$/,"",$2);print $2;exit}' <<<"$SMS")
+    if [[ $SMO == Current || $SMO == Registered ]] || { [[ $SMO == Disabled ]] && grep -qi 'Simple Content Access' <<<"$SMS"; }; then
+        done_item "1.16" "註冊（Satellite）" PASS "Overall Status: $SMO" "Current／Registered" ""
+    else
+        done_item "1.16" "註冊（Satellite）" FAIL "Overall Status: ${SMO:-讀不到}" "Current／Registered" "# 執行 /opt/register_satellite/register_satellite.sh（腳本內容先確認，本工具不自動跑）"
+    fi
 elif [[ $OS_FAMILY == rhel ]]; then
     done_item "1.16" "註冊（Satellite）" INFO "無 subscription-manager（非 RHEL？）" "RHEL 才需要" ""
 else
@@ -466,13 +472,18 @@ else
 fi
 
 # ---- 補充：強化檢核 FCB（SOP STEP 22），密碼／鎖定／稽核以它為準 ----
-rpt_item "2.7" "FCB 排程（補充，SOP STEP 22）"; rpt_cmd "crontab -l | grep -i fcb" "grep -il fcb /etc/crontab /etc/cron.d/*"
-if [[ $OS_FAMILY == deb ]] && ! ls /opt/fcb >/dev/null 2>&1; then
+FCB_CRON='00 16 * * 1,4 /usr/bin/flock -w 0 /root/cronjob/logs/fcbrhel.lock sh /opt/fcb/fcbrhel.sh > /root/cronjob/logs/fcbrhel.log 2>&1'   # 範本（2026-12-02 測試機實查）
+rpt_item "2.7" "FCB 排程（補充，SOP STEP 22）"; rpt_cmd "ls -l /opt/fcb/fcbrhel.sh" "crontab -l | grep fcbrhel.sh" "ls -ld /root/cronjob/logs"
+if [[ $OS_FAMILY == deb ]] && [[ ! -d /opt/fcb ]]; then
     done_item "2.7" "FCB 排程（補充）" NA "Debian 系無 FCB 腳本（fcbrhel 僅 RHEL）" "N/A" ""
-elif { crontab -l 2>/dev/null; cat /etc/crontab /etc/cron.d/* 2>/dev/null; } | grep -Ev '^\s*#' | grep -qi fcb; then
-    done_item "2.7" "FCB 排程（補充）" PASS "crontab 有 FCB" "有排程" ""
+elif [[ ! -f /opt/fcb/fcbrhel.sh ]]; then
+    done_item "2.7" "FCB 排程（補充）" FAIL "沒有 /opt/fcb/fcbrhel.sh" "腳本在＋有排程＋log 目錄" "# 照 SOP STEP 22 解 fcb.tgz 到 /opt，再補 crontab：$FCB_CRON"
+elif ! root_cron_has fcbrhel.sh; then
+    done_item "2.7" "FCB 排程（補充）" FAIL "crontab -l 沒有 fcbrhel.sh 排程" "腳本在＋有排程＋log 目錄" "# crontab -e 補這行：$FCB_CRON"
+elif [[ ! -d /root/cronjob/logs ]]; then
+    done_item "2.7" "FCB 排程（補充）" FAIL "沒有 /root/cronjob/logs（排程跑不起來）" "腳本在＋有排程＋log 目錄" "mkdir -p /root/cronjob/logs"
 else
-    done_item "2.7" "FCB 排程（補充）" FAIL "crontab 無 FCB" "有排程" "# 照 SOP STEP 22：解 /tmp/fcb.tgz 到 /opt 並加 crontab"
+    done_item "2.7" "FCB 排程（補充）" PASS "腳本在、有排程、log 目錄在" "腳本在＋有排程＋log 目錄" ""
 fi
 
 rpt_item "2.8" "FCB 最新報告 Non-Compliant（補充）"
