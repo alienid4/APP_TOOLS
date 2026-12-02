@@ -1,10 +1,12 @@
 #!/bin/bash
 # ============================================================
-# 伺服器上線前檢查 v1.6（測試版）
+# 伺服器上線前檢查 v1.6.2（測試版）
 #   v1.1 2026-12-02：內部值移到 golive_site.conf、加 chrony maxdistance、防毒認不到改 WARN
 #   v1.2 2026-12-02：依 Antigravity 檢核修 SELinux/TLS/FCB/sshd 誤判、/tmp 與 conf 權限、community 遮罩、選單 F3
 #   v1.3 2026-12-02：加 HTML 報告
 #   v1.4 2026-12-02：項次改成跟公司檢查表一樣（1 基本設定…7 其他）；報告每項「##項次 名稱」＋一行一個指令
+#   v1.6.1 2026-12-02：1.6 不檢查自動化帳號（AUTO_ACCOUNTS，預設 ansible）
+#   v1.6.2 2026-12-02：conf_lines 加 -h（多檔 grep 會帶檔名前綴，2.6 chrony／maxdistance、sudoers 判斷全被誤判）；chrony 修正改 sed $a（檔尾沒換行也不黏行）；2.8 加找 /tmp/FCB_*.txt、Non 改數第 2 欄、列出沒過的項次與名稱
 #   v1.6 2026-12-02：加環境（-e PROD|UAT，沒給就問；golive_site.conf 可設 GOLIVE_ENV）：測試機 4 WhatsUp、5.4 ArcSight 判 N/A；1.17 正式機 系統帳號 不可有 sudo、測試機可以
 #   v1.5 2026-12-02：加 --fix（-F）＝檢查→備份→自動套用可自動的修正→再檢查出最終報告；2.6 chrony、2.7 排程改可自動
 #   v1.4.2 2026-12-02：2.8 沒報告建議照排程同一行手動跑一次；1.19 不算 Satellite foreman-proxy 金鑰、註解去重；3.3 沒裝 openssl 時，有服務監聽 TLS port 就 WARN（沒測到≠不適用），沒服務才 N/A
@@ -22,9 +24,9 @@
 #   4. GoLive_Report_<host>_<date>.html — 同上內容的網頁版（版面比照 SOP 附錄 C 勾選表，可排序、點開看指令輸出）
 #   5. GoLive_<host>_<date>.tar.gz
 #
-# 用法：sudo bash golive_check_linux_v1.6.sh        進選單（1-7 勾選、↑↓ 移動、Enter 執行、R 全部、F3/q 離開）
-#       sudo bash golive_check_linux_v1.6.sh -a     全部執行
-#       sudo bash golive_check_linux_v1.6.sh -c 13  只跑 1、3 區
+# 用法：sudo bash golive_check_linux_v1.6.2.sh        進選單（1-7 勾選、↑↓ 移動、Enter 執行、R 全部、F3/q 離開）
+#       sudo bash golive_check_linux_v1.6.2.sh -a     全部執行
+#       sudo bash golive_check_linux_v1.6.2.sh -c 13  只跑 1、3 區
 # ============================================================
 
 # 不用 set -o pipefail：本腳本大量 `cmd | grep -q`，pipefail 會因 SIGPIPE 間歇誤判（v1.2 拿掉）
@@ -85,7 +87,7 @@ NTP_DEFAULT=$NTP_SERVER
 TIMEZONE="Asia/Taipei"                # 2.2  SOP STEP 10
 AP_ACCOUNTS=""                        # 5.4  AP 帳號；空白＝UID>=1000 且非系統帳號
 SSH_KEY_MIN=3                         # 6.1  root authorized_keys 至少幾把（SOP：三台管理主機）
-FCB_REPORT_GLOB="/opt/fcb/FCB_*.txt /opt/fcb/*/FCB_*.txt /root/FCB_*.txt"  # 10.x
+FCB_REPORT_GLOB="/tmp/FCB_*.txt /opt/fcb/FCB_*.txt /opt/fcb/*/FCB_*.txt /root/FCB_*.txt"  # 2026-12-02 測試機實查：fcbrhel.sh 把報告寫到 /tmp/FCB_<主機>_<IP>.txt
 FCB_MAX_AGE_DAYS=35                   # 10.2 FCB 報告最舊幾天內
 TLS_PORTS="443 8443"                  # 11.4 要測 TLS 舊版的本機 port
 
@@ -159,7 +161,7 @@ rpt_cmd()     {   # 每個參數＝一個指令：先印指令一行、再印輸
     local c out show
     for c in "$@"; do
         out=$( ( eval "$c" ) 2>&1 )
-        show=${c//conf_lines /"grep -Ev '^\s*(#|\$)' "}   # 報告上顯示真的指令，人可以直接複製去跑
+        show=${c//conf_lines /"grep -hEv '^\s*(#|\$)' "}   # 報告上顯示真的指令，人可以直接複製去跑
         { echo "${show//"$SNMP_COMMUNITY"/$SNMP_MASK}"; [[ -n $out ]] && echo "${out//"$SNMP_COMMUNITY"/$SNMP_MASK}"; } >> "$RPT"
     done
 }
@@ -171,7 +173,7 @@ pkg_ok() {
     else rpm -q "$1" >/dev/null 2>&1; fi
 }
 listening()   { ss -Htln 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]$1\$"; }
-conf_lines()  { grep -Ev '^\s*(#|$)' "$@" 2>/dev/null; }
+conf_lines()  { grep -hEv '^\s*(#|$)' "$@" 2>/dev/null; }   # -h：多檔時不帶檔名前綴（否則 $1 會變成「檔名:pool」）
 root_cron_has() { crontab -l -u root 2>/dev/null | grep -Ev '^\s*(#|$)' | grep -qF -- "$1"; }   # root 的 crontab -l 有沒有引用某路徑
 
 # 依本機 IP 找地點（最長前綴相符）→ SITE_NAME / SITE_DNS / SITE_NTP
@@ -272,7 +274,9 @@ esac
 rpt_item "1.6" "AP 帳號禁用 root 權限"
 rpt_cmd "awk -F: '\$3==0' /etc/passwd" "getent group sudo wheel admin" "conf_lines /etc/sudoers /etc/sudoers.d/* | grep -v ^Defaults"
 UID0=$(awk -F: '$3==0 && $1!="root"{print $1}' /etc/passwd | xargs)
-[[ -z $AP_ACCOUNTS ]] && AP_ACCOUNTS=$(awk -F: -v s="$SYS_ACCOUNT" '$3>=1000 && $3<60000 && $1!=s{print $1}' /etc/passwd | xargs)
+AUTO_ACCOUNTS=${AUTO_ACCOUNTS:-ansible}   # 自動化帳號（不是 AP 帳號，可有 sudo；golive_site.conf 可改）
+[[ -z $AP_ACCOUNTS ]] && AP_ACCOUNTS=$(awk -F: -v s="$SYS_ACCOUNT" -v x=" $AUTO_ACCOUNTS " '$3>=1000 && $3<60000 && $1!=s && index(x," "$1" ")==0{print $1}' /etc/passwd | xargs)
+echo "（檢查的 AP 帳號：${AP_ACCOUNTS:-無}；不檢查：系統帳號 $SYS_ACCOUNT、自動化帳號 $AUTO_ACCOUNTS）" >> "$RPT"
 PRIV=""
 for u in $AP_ACCOUNTS; do
     id -nG "$u" 2>/dev/null | grep -Eqw 'sudo|wheel|admin|root' && PRIV+="$u(群組) "
@@ -475,7 +479,7 @@ if ! svc_active "$CHRONY_SVC"; then
 elif conf_lines $CHRONY_ALL | awk -v s="$NTP_SERVER" '($1=="server"||$1=="pool") && $2==s{f=1} END{exit !f}'; then
     done_item "2.6" "chrony 校時" PASS "指向 $NTP_SERVER" "$NTP_SERVER" ""
 else
-    done_item "2.6" "chrony 校時" FAIL "未指向 $NTP_SERVER" "$NTP_SERVER" "sed -ri 's/^(pool|server)[[:space:]]/#&/' $CHRONY_CONF && echo 'pool $NTP_SERVER iburst' >> $CHRONY_CONF && systemctl restart $CHRONY_SVC"
+    done_item "2.6" "chrony 校時" FAIL "未指向 $NTP_SERVER" "$NTP_SERVER" "sed -ri 's/^(pool|server)[[:space:]]/#&/' $CHRONY_CONF && sed -i '\$a pool $NTP_SERVER iburst' $CHRONY_CONF && systemctl restart $CHRONY_SVC"
 fi
 TZ_NOW=$(timedatectl show -p Timezone --value 2>/dev/null)
 if [[ $TZ_NOW == "$TIMEZONE" ]]; then done_item "2.6" "時區" PASS "$TZ_NOW" "$TIMEZONE" ""
@@ -484,7 +488,7 @@ MD=$(conf_lines $CHRONY_ALL | awk '$1=="maxdistance"{print $2}' | tail -1)
 if [[ -n $MD ]] && awk -v a="$MD" -v b="$CHRONY_MAXDIST" 'BEGIN{exit !(a+0==b+0)}'; then
     done_item "2.6" "chrony maxdistance" PASS "maxdistance $MD" "$CHRONY_MAXDIST" ""
 else
-    done_item "2.6" "chrony maxdistance" WARN "${MD:+maxdistance }${MD:-未設}" "$CHRONY_MAXDIST" "echo 'maxdistance $CHRONY_MAXDIST' >> $CHRONY_CONF && systemctl restart $CHRONY_SVC"
+    done_item "2.6" "chrony maxdistance" WARN "${MD:+maxdistance }${MD:-未設}" "$CHRONY_MAXDIST" "sed -i '\$a maxdistance $CHRONY_MAXDIST' $CHRONY_CONF && systemctl restart $CHRONY_SVC"
 fi
 
 # ---- 補充：強化檢核 FCB（SOP STEP 22），密碼／鎖定／稽核以它為準 ----
@@ -509,13 +513,24 @@ if [[ -z $FCB_LATEST ]]; then
     if [[ $OS_FAMILY == deb ]]; then done_item "2.8" "FCB 報告（補充）" WARN "Debian 系無 FCB 報告，2.1 密碼/鎖定請人工確認" "人工確認" ""
     else done_item "2.8" "FCB 報告（補充）" FAIL "找不到 FCB 報告（新機不用等排程，先手動跑一次）" "有報告且 0 筆 Non" "[ -f /opt/fcb/fcbrhel.sh ] && mkdir -p /root/cronjob/logs && /usr/bin/flock -w 0 /root/cronjob/logs/fcbrhel.lock sh /opt/fcb/fcbrhel.sh > /root/cronjob/logs/fcbrhel.log 2>&1"; fi
 else
-    AGE=$(( ( $(date +%s) - $(stat -c %Y "$FCB_LATEST") ) / 86400 ))
+    AGE=$(( ( $(date +%s) - $(stat -c %Y "$FCB_LATEST") ) / 86400 )); NONLIST=""
     # 【未查證】FCB 報告格式：排除「Non-Compliant: 數字」這類摘要行，只數單項列
-    NON=$(grep 'Non-Compliant' "$FCB_LATEST" 2>/dev/null | grep -Evc 'Non-Compliant\s*[:=]\s*[0-9]+\s*$'); NON=${NON:-0}
+    # 2026-12-02 測試機實查格式：「項次;Compliant|Non-Compliant;類別;…」以分號分欄 → 數第 2 欄；不是這格式才退回舊算法
+    if awk -F';' '$2=="Compliant"||$2=="Non-Compliant"{f=1} END{exit !f}' "$FCB_LATEST" 2>/dev/null; then
+        NON=$(awk -F';' '$2=="Non-Compliant"{n++} END{print n+0}' "$FCB_LATEST")
+        # 列出哪幾項沒過（項次＋第 4 欄短名），報告文字檔另附整行說明（2026-12-02 使用者要「顯示 FCB 哪個沒修補好」）
+        NONLIST=$(awk -F';' '$2=="Non-Compliant"{gsub(/[[:space:]]+$/,"",$4); printf "%s%s %s", s, $1, $4; s="、"}' "$FCB_LATEST")
+    else NON=$(grep 'Non-Compliant' "$FCB_LATEST" 2>/dev/null | grep -Evc 'Non-Compliant\s*[:=]\s*[0-9]+\s*$'); fi; NON=${NON:-0}
     rpt_cmd "grep Non-Compliant ${FCB_LATEST@Q}"
     echo "（報告：$FCB_LATEST，$AGE 天前）" >> "$RPT"
     if [[ $NON -gt 0 ]]; then
-        done_item "2.8" "FCB 報告（補充）" FAIL "Non=$NON 筆（報告 $AGE 天前）" "Non=0" "# 見 $FCB_LATEST 的 Non-Compliant 項，照 SOP「修復強化」處理"
+        { echo "沒過的項目（FCB 報告原文）："
+          awk -F';' '$2=="Non-Compliant"{print "  - " $0}' "$FCB_LATEST" 2>/dev/null
+          [[ -z ${NONLIST:-} ]] && grep 'Non-Compliant' "$FCB_LATEST" 2>/dev/null | sed 's/^/  - /'
+        } >> "$RPT"
+    fi
+    if [[ $NON -gt 0 ]]; then
+        done_item "2.8" "FCB 報告（補充）" FAIL "Non=$NON 筆（報告 $AGE 天前）${NONLIST:+：$NONLIST}" "Non=0" "# 見 $FCB_LATEST 的 Non-Compliant 項，照 SOP「修復強化」處理"
     elif [[ $AGE -gt $FCB_MAX_AGE_DAYS ]]; then
         done_item "2.8" "FCB 報告（補充）" WARN "報告 $AGE 天前, Non=0" "$FCB_MAX_AGE_DAYS 天內" "/usr/bin/flock -w 0 /root/cronjob/logs/fcbrhel.lock sh /opt/fcb/fcbrhel.sh > /root/cronjob/logs/fcbrhel.log 2>&1  # 重跑取得新報告"
     else
@@ -748,7 +763,7 @@ pre{background:#1e2420;color:#dfe8e2;padding:10px;border-radius:4px;overflow:aut
 </style>
 H1
     echo "<title>上線前檢查報告 $(h_esc "$HOST") $(h_esc "$DATE")</title></head><body>"
-    echo "<header><h1>伺服器上線前檢查報告</h1><div class=\"sub\">依公司「伺服器上線前檢查表」Linux 欄＋主機組新機安裝 SOP｜檢查工具 v1.6｜項次與公司檢查表相同（1 基本設定…7 其他；Linux 欄 N/A 的列照樣佔號；「補充」為檢查表外的 SOP 項目）</div></header>"
+    echo "<header><h1>伺服器上線前檢查報告</h1><div class=\"sub\">依公司「伺服器上線前檢查表」Linux 欄＋主機組新機安裝 SOP｜檢查工具 v1.6.2｜項次與公司檢查表相同（1 基本設定…7 其他；Linux 欄 N/A 的列照樣佔號；「補充」為檢查表外的 SOP 項目）</div></header>"
     echo '<nav><button data-p="p1" class="on">1 結論</button><button data-p="p2">2 勾選表</button><button data-p="p3">3 修正建議</button><button data-p="p4">4 指令紀錄</button></nav><main>'
     echo '<section id="p1" class="panel on"><div class="info">'
     echo "<div><b>主機名</b>$(h_esc "$HOST")</div><div><b>IP</b>$(h_esc "${ip_now:--}")</div><div><b>機房</b>$(h_esc "${SITE_NAME:-未知（新網段請問網路組）}")</div>"
@@ -834,11 +849,11 @@ run_selected() {   # $1 = 以空白分隔的區編號，例 "1 3 7"
     REV="$OUT_DIR/GoLive_Review_${HOST}_${DATE}.txt"
     FIX="$OUT_DIR/GoLive_Fix_${HOST}_${DATE}.sh"
     HTML="$OUT_DIR/GoLive_Report_${HOST}_${DATE}.html"
-    { echo "伺服器上線前檢查 v1.6 — ${HOST} — $(date '+%F %T')"; echo "OS: ${OS_NAME} (family=${OS_FAMILY})"
+    { echo "伺服器上線前檢查 v1.6.2 — ${HOST} — $(date '+%F %T')"; echo "OS: ${OS_NAME} (family=${OS_FAMILY})"
       echo "環境：$( [[ $GOLIVE_ENV == UAT ]] && echo 測試（UAT） || echo 正式（PROD） )"; echo "執行項目：$1"; } > "$RPT"
     if [[ -s ${FIXLOG:-} ]]; then { echo; echo "==================== 本次自動設定紀錄（以下檢查結果是設定後的）===================="; cat "$FIXLOG"; echo; } >> "$RPT"; fi
     resolve_site
-    echo -e "\n${C_B}伺服器上線前檢查 v1.6${C_0}  ${HOST}  ${OS_NAME}  [${OS_FAMILY}]"
+    echo -e "\n${C_B}伺服器上線前檢查 v1.6.2${C_0}  ${HOST}  ${OS_NAME}  [${OS_FAMILY}]"
     if [[ $HAS_SYSTEMD == 0 ]]; then
         rpt_item "0.1" "systemd"
         done_item "0.1" "systemd 環境" WARN "沒有 systemd，服務類判定（防火牆/自動更新/各服務）不可靠" "systemd" ""
@@ -915,7 +930,7 @@ letters_to_nums() {  # "137" → "1 3 7"
 draw_menu() {
     local i mark ptr
     printf '\033[H\033[2J'
-    echo -e "${C_B} 伺服器上線前檢查 v1.6${C_0}   主機 ${HOST}   ${OS_NAME} [${OS_FAMILY}]"
+    echo -e "${C_B} 伺服器上線前檢查 v1.6.2${C_0}   主機 ${HOST}   ${OS_NAME} [${OS_FAMILY}]"
     echo " ──────────────────────────────────────────────"
     for i in "${!MENU_KEYS[@]}"; do
         [[ ${SEL[$i]} == 1 ]] && mark="${C_G}[x]${C_0}" || mark="[ ]"
