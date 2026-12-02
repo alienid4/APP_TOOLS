@@ -1,6 +1,6 @@
 #!/bin/bash
 # ============================================================
-# 伺服器上線前檢查 v1.6.4（測試版）
+# 伺服器上線前檢查 v1.6.5（測試版）
 #   v1.1 2026-12-02：內部值移到 golive_site.conf、加 chrony maxdistance、防毒認不到改 WARN
 #   v1.2 2026-12-02：依 Antigravity 檢核修 SELinux/TLS/FCB/sshd 誤判、/tmp 與 conf 權限、community 遮罩、選單 F3
 #   v1.3 2026-12-02：加 HTML 報告
@@ -9,6 +9,7 @@
 #   v1.6.2 2026-12-02：conf_lines 加 -h（多檔 grep 會帶檔名前綴，2.6 chrony／maxdistance、sudoers 判斷全被誤判）；chrony 修正改 sed $a（檔尾沒換行也不黏行）；2.8 加找 /tmp/FCB_*.txt、Non 改數第 2 欄、列出沒過的項次與名稱
 #   v1.6.3 2026-12-02：-F 沒有可自動設定的項目、或回答不設定時，把第一次檢查的完整結果印出來（原本只印一行摘要，使用者以為沒全部檢查）
 #   v1.6.4 2026-12-02：使用者「檢查表沒有就別加，亂加反而出事」→ 1.17 拿掉 UID/GID 比對（只留正式機不可 sudo）、1.19 管理主機金鑰整項拿掉；設定檔不再必填 SYS_UID/SYS_GID/MGMT_HOSTS；1.17 可 sudo 時列出授權來源（群組＋sudoers 檔名:設定行，文字報告另附 sudo -l）
+#   v1.6.5 2026-12-02：HTML 加「SOP STEP 01～23」分頁（逐步對照新機 SOP，正式機／測試機要求分開、附本機證據）；新增 SOP 檢查：/etc/hosts 有本機 IP＋主機名、系統帳號有密碼＋不過期、login.defs 90/1/8、authselect、HISTSIZE、STEP 08/23 套件、repo 只列；1.21 postfix 已停（SOP STEP 14）算合格
 #   v1.6 2026-12-02：加環境（-e PROD|UAT，沒給就問；golive_site.conf 可設 GOLIVE_ENV）：測試機 4 WhatsUp、5.4 ArcSight 判 N/A；1.17 正式機 系統帳號 不可有 sudo、測試機可以
 #   v1.5 2026-12-02：加 --fix（-F）＝檢查→備份→自動套用可自動的修正→再檢查出最終報告；2.6 chrony、2.7 排程改可自動
 #   v1.4.2 2026-12-02：2.8 沒報告建議照排程同一行手動跑一次；1.19 不算 Satellite foreman-proxy 金鑰、註解去重；3.3 沒裝 openssl 時，有服務監聽 TLS port 就 WARN（沒測到≠不適用），沒服務才 N/A
@@ -26,9 +27,9 @@
 #   4. GoLive_Report_<host>_<date>.html — 同上內容的網頁版（版面比照 SOP 附錄 C 勾選表，可排序、點開看指令輸出）
 #   5. GoLive_<host>_<date>.tar.gz
 #
-# 用法：sudo bash golive_check_linux_v1.6.4.sh        進選單（1-7 勾選、↑↓ 移動、Enter 執行、R 全部、F3/q 離開）
-#       sudo bash golive_check_linux_v1.6.4.sh -a     全部執行
-#       sudo bash golive_check_linux_v1.6.4.sh -c 13  只跑 1、3 區
+# 用法：sudo bash golive_check_linux_v1.6.5.sh        進選單（1-7 勾選、↑↓ 移動、Enter 執行、R 全部、F3/q 離開）
+#       sudo bash golive_check_linux_v1.6.5.sh -a     全部執行
+#       sudo bash golive_check_linux_v1.6.5.sh -c 13  只跑 1、3 區
 # ============================================================
 
 # 不用 set -o pipefail：本腳本大量 `cmd | grep -q`，pipefail 會因 SIGPIPE 間歇誤判（v1.2 拿掉）
@@ -429,7 +430,8 @@ if [[ -z $MISS ]]; then done_item "1.20" "其他必裝套件（補充）" PASS "
 else done_item "1.20" "其他必裝套件（補充）" FAIL "缺 $MISS" "全部已裝" "$PKG_INSTALL $MISS"; fi
 
 rpt_item "1.21" "MAIL 轉送主機（補充）"; rpt_cmd "postconf relayhost" "systemctl is-active postfix"
-if command -v postconf >/dev/null; then
+if ! svc_active postfix; then done_item "1.21" "MAIL 轉送主機（補充）" PASS "postfix 沒在跑（SOP STEP 14 停用）" "停用，或 relayhost=$SMTP_SERVER" ""
+elif command -v postconf >/dev/null; then
     RH=$(postconf -h relayhost 2>/dev/null); RHH=${RH#[}; RHH=${RHH%%]*}; RHH=${RHH%%:*}
     if [[ $RHH == "$SMTP_SERVER" ]]; then done_item "1.21" "MAIL 轉送主機（補充）" PASS "relayhost=$RH" "$SMTP_SERVER" ""
     else done_item "1.21" "MAIL 轉送主機（補充）" WARN "relayhost=${RH:-未設}" "$SMTP_SERVER" ""; fi
@@ -690,6 +692,10 @@ write_outputs() {
     for i in "${!R_ID[@]}"; do
         [[ ${R_ST[$i]} == WARN ]] && printf "▲ %-5s %-24s %s\n" "${R_ID[$i]}" "${R_DESC[$i]}" "${R_VAL[$i]}"
     done
+    echo; echo "SOP STEP 01～23 對照（新機安裝 SOP；環境 ${GOLIVE_ENV:-PROD}）："
+    for i in "${!S_STEP[@]}"; do
+        printf "STEP %s %-6s %-10s %s｜%s\n" "${S_STEP[$i]}" "${S_ST[$i]}" "$(sed -E 's/:[^ ]*//g' <<<"${S_REF[$i]:-檢查表沒有}")" "${S_DO[$i]}" "${S_VAL[$i]}"
+    done
 } > "$REV"
 
 {
@@ -737,7 +743,7 @@ nav button.on{border-bottom-color:#0C6B37;font-weight:bold;color:#0C6B37}
 main{padding:18px 22px;max-width:1200px}.panel{display:none}.panel.on{display:block}
 .info{display:grid;grid-template-columns:repeat(3,1fr);gap:6px 18px;background:#fff;border:1px solid #d5ddd8;padding:12px 16px;border-radius:6px}
 .info b{display:inline-block;min-width:64px;color:#555}
-.cards{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;margin:16px 0}
+.cards{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;margin:16px 0}#scards{grid-template-columns:repeat(7,minmax(0,1fr))}#scards .card.on{outline:3px solid #0C6B37}
 .card{min-width:0;background:#fff;border:1px solid #d5ddd8;border-radius:8px;padding:12px 14px;cursor:pointer}
 .card:hover{box-shadow:0 2px 8px rgba(0,0,0,.12)}.card .n{font-size:30px;font-weight:bold}.card .t{font-size:13px;color:#555}
 .verdict{padding:12px 16px;border-radius:6px;font-size:17px;font-weight:bold;margin:12px 0}
@@ -748,7 +754,7 @@ th{background:#e9f0ec;cursor:pointer;user-select:none;white-space:nowrap}th:afte
 th.asc:after{content:" ▲";color:#0C6B37}th.desc:after{content:" ▼";color:#0C6B37}
 tr.row{cursor:pointer}tr.row:hover{background:#f6faf7}tr.cat td{background:#f0f4f2;font-weight:bold;cursor:default}
 .st{display:inline-block;min-width:44px;text-align:center;border-radius:4px;padding:1px 6px;font-weight:bold;font-size:12px;color:#fff}
-.PASS{background:#1a7f43}.FAIL{background:#c62828}.WARN{background:#b26a00}.INFO{background:#2a6fb0}.NA{background:#888}.ALL{background:#0C6B37}
+.NOTRUN{background:#bbb;color:#333}.envcol{background:#fffbe6}.PASS{background:#1a7f43}.FAIL{background:#c62828}.WARN{background:#b26a00}.INFO{background:#2a6fb0}.NA{background:#888}.ALL{background:#0C6B37}
 .box{display:inline-block;margin-right:8px;white-space:nowrap}
 pre{background:#1e2420;color:#dfe8e2;padding:10px;border-radius:4px;overflow:auto;max-height:420px;font-size:12.5px;white-space:pre-wrap;margin:6px 0}
 .det td{background:#fbfcfb}.fix{background:#fff7e6;border-left:4px solid #b26a00;padding:6px 10px;margin:6px 0;white-space:pre-wrap;font-family:Consolas,monospace;font-size:13px}
@@ -756,13 +762,13 @@ pre{background:#1e2420;color:#dfe8e2;padding:10px;border-radius:4px;overflow:aut
 .filters button.on{background:#0C6B37;color:#fff;border-color:#0C6B37}
 .sign{margin-top:22px;display:grid;grid-template-columns:1fr 1fr;gap:10px 30px;font-size:15px}.sign div{border-bottom:1px solid #999;padding:18px 0 4px}
 .note{color:#555;font-size:13px}ol.list li{margin:4px 0;cursor:pointer}ol.list li:hover{text-decoration:underline}
-#data,#cats,#raw{display:none}
+#data,#cats,#raw,#sopd{display:none}
 @media print{nav,.filters,.card{display:none}.panel{display:block!important;page-break-after:always}tr.det{display:none}pre{max-height:none}}
 </style>
 H1
     echo "<title>上線前檢查報告 $(h_esc "$HOST") $(h_esc "$DATE")</title></head><body>"
-    echo "<header><h1>伺服器上線前檢查報告</h1><div class=\"sub\">依公司「伺服器上線前檢查表」Linux 欄＋主機組新機安裝 SOP｜檢查工具 v1.6.4｜項次與公司檢查表相同（1 基本設定…7 其他；Linux 欄 N/A 的列照樣佔號；「補充」為檢查表外的 SOP 項目）</div></header>"
-    echo '<nav><button data-p="p1" class="on">1 結論</button><button data-p="p2">2 勾選表</button><button data-p="p3">3 修正建議</button><button data-p="p4">4 指令紀錄</button></nav><main>'
+    echo "<header><h1>伺服器上線前檢查報告</h1><div class=\"sub\">依公司「伺服器上線前檢查表」Linux 欄＋主機組新機安裝 SOP｜檢查工具 v1.6.5｜項次與公司檢查表相同（1 基本設定…7 其他；Linux 欄 N/A 的列照樣佔號；「補充」為檢查表外的 SOP 項目）</div></header>"
+    echo '<nav><button data-p="p1" class="on">1 結論</button><button data-p="p2">2 勾選表</button><button data-p="p3">3 修正建議</button><button data-p="p4">4 指令紀錄</button><button data-p="p5">5 SOP STEP 01～23</button></nav><main>'
     echo '<section id="p1" class="panel on"><div class="info">'
     echo "<div><b>主機名</b>$(h_esc "$HOST")</div><div><b>IP</b>$(h_esc "${ip_now:--}")</div><div><b>機房</b>$(h_esc "${SITE_NAME:-未知（新網段請問網路組）}")</div>"
     echo "<div><b>環境</b>$( [[ $GOLIVE_ENV == UAT ]] && echo 測試（UAT） || echo 正式（PROD） )</div><div><b>OS</b>$(h_esc "$OS_NAME")</div><div><b>檢查時間</b>$(date '+%F %T')</div><div><b>執行帳號</b>$(h_esc "${SUDO_USER:-root}")</div></div>"
@@ -773,7 +779,14 @@ H1
     echo '<div class="sign"><div>檢查人：</div><div>日期：</div><div>主管簽核：</div><div>日期：</div></div></section>'
     echo '<section id="p2" class="panel"><div class="filters" id="flt"></div><table id="tb"><thead><tr><th data-k="n">#</th><th data-k="id">項次</th><th data-k="cat">檢查表區</th><th data-k="desc">檢查項目</th><th data-k="st">結果</th><th data-k="val">現行值</th><th data-k="exp">合格標準</th></tr></thead><tbody></tbody></table><p class="note">點欄位標題排序（再點反向）；點任一列展開該項的檢查指令與輸出。# 為固定編號，排序後不變。</p></section>'
     echo '<section id="p3" class="panel"><div id="fixes"></div><p class="note">以下僅為建議（用 -F／選單 A 執行時，白名單項目已自動設定，紀錄見「結論」頁）。逐條確認不影響 AP、先備份設定檔再執行。</p></section>'
-    echo '<section id="p4" class="panel"><p class="note">檢查時實際執行的指令與輸出（SNMP community 已遮罩）。</p><pre id="rawshow"></pre></section></main>'
+    echo '<section id="p4" class="panel"><p class="note">檢查時實際執行的指令與輸出（SNMP community 已遮罩）。</p><pre id="rawshow"></pre></section>'
+    echo "<section id=\"p5\" class=\"panel\"><p class=\"note\">逐步對照主機組「[SOP]新機安裝步驟」STEP 01～23，證明這台每一步有沒有做到。本機環境：<b>$( [[ $GOLIVE_ENV == UAT ]] && echo '測試機（UAT）→ 看「測試機要求」欄' || echo '正式機（PROD）→ 看「正式機要求」欄' )</b>。有對應檢查表項次的直接引用該項結果；檢查表沒有、SOP 有明確值的另外驗（不算進檢查表統計）。密碼不比對明文。</p>"
+    echo '<div class="cards" id="scards"></div><table id="stb"><thead><tr><th data-k="n">編號</th><th data-k="step">STEP</th><th data-k="do">SOP 要做什麼</th><th data-k="prod" class="c-prod">正式機要求</th><th data-k="uat" class="c-uat">測試機要求</th><th data-k="ref">對應檢查表</th><th data-k="st">結果</th><th data-k="val">本機情況</th></tr></thead><tbody></tbody></table><p class="note">點卡片篩選；點欄位標題排序（再點反向）；點任一列展開本機證據（指令與輸出）。編號 S01～S23 固定不變。「未跑」＝對應的檢查區這次沒勾選。</p></section></main>'
+    echo "<table id=\"sopd\" data-env=\"${GOLIVE_ENV:-PROD}\">"
+    for i in "${!S_STEP[@]}"; do
+        echo "<tr><td>$(h_esc "${S_STEP[$i]}")</td><td>$(h_esc "${S_DO[$i]}")</td><td>$(h_esc "${S_PROD[$i]}")</td><td>$(h_esc "${S_UAT[$i]}")</td><td>$(h_esc "$(sed -E 's/:[^ ]*//g' <<<"${S_REF[$i]}")")</td><td>$(h_esc "${S_ST[$i]}")</td><td>$(h_esc "${S_VAL[$i]}")</td><td>$(h_esc "${S_EV[$i]}")</td></tr>"
+    done
+    echo '</table>'
     echo '<ol id="cats">'
     for i in "${!MENU_NAME[@]}"; do echo "<li>$(h_esc "${MENU_NAME[$i]}")</li>"; done
     echo '</ol><table id="data">'
@@ -824,11 +837,173 @@ function open(n){opened[n]=true;draw();var t=$('#tb tr.row[data-n="'+n+'"]');if(
 $$('#tb th').forEach(function(th){th.onclick=function(){if(sk===th.dataset.k)sd=-sd;else{sk=th.dataset.k;sd=1}draw()}});
 function show(p){$$('nav button').forEach(function(b){b.classList.toggle('on',b.dataset.p===p)});$$('.panel').forEach(function(s){s.classList.toggle('on',s.id===p)})}
 $$('nav button').forEach(function(b){b.onclick=function(){show(b.dataset.p)}});
+var S=$$('#sopd tr').map(function(tr,i){var c=$$('td',tr).map(function(td){return td.textContent});
+ return {n:i+1,step:c[0],do:c[1],prod:c[2],uat:c[3],ref:c[4],st:c[5]||'NOTRUN',val:c[6],ev:c[7]}});
+var env=($('#sopd').getAttribute('data-env')||'PROD');$$('#stb th.c-'+(env==='UAT'?'uat':'prod')).forEach(function(th){th.style.background='#fff3c4'});
+var sc={ALL:S.length,FAIL:0,WARN:0,PASS:0,INFO:0,NA:0,NOTRUN:0};S.forEach(function(r){sc[r.st]=(sc[r.st]||0)+1});
+var slab={ALL:'全部',FAIL:'FAIL',WARN:'WARN',PASS:'PASS',INFO:'INFO',NA:'N/A',NOTRUN:'未跑'};
+$('#scards').innerHTML=['ALL','FAIL','WARN','PASS','INFO','NA','NOTRUN'].filter(function(k){return k==='ALL'||sc[k]}).map(function(k){return '<div class="card" data-s="'+k+'"><div class="n"><span class="st '+k+'">'+slab[k]+'</span> '+sc[k]+'</div><div class="t">點我看明細</div></div>'}).join('');
+var SF='ALL',ssk='n',ssd=1,sop={};
+$$('#scards .card').forEach(function(c){c.onclick=function(){SF=c.dataset.s;sdraw()}});
+function smark(){$$('#scards .card').forEach(function(c){c.classList.toggle('on',c.dataset.s===SF)})}
+function skey(r,k){if(k==='n')return r.n;if(k==='step')return parseInt(r.step,10);if(k==='st')return ['FAIL','WARN','NOTRUN','INFO','NA','PASS'].indexOf(r.st);return (r[k]||'').toLowerCase()}
+function sdraw(){smark();var rows=S.filter(function(r){return SF==='ALL'||r.st===SF}).sort(function(a,b){var x=skey(a,ssk),y=skey(b,ssk);return (x<y?-1:x>y?1:a.n-b.n)*ssd});
+ var h='';rows.forEach(function(r){var ec=env==='UAT'?4:3;
+  h+='<tr class="row" data-n="'+r.n+'"><td>S'+('0'+r.n).slice(-2)+'</td><td>STEP '+esc(r.step)+'</td><td>'+esc(r.do)+'</td><td'+(ec===3?' class="envcol"':'')+'>'+esc(r.prod)+'</td><td'+(ec===4?' class="envcol"':'')+'>'+esc(r.uat)+'</td><td>'+esc(r.ref||'檢查表沒有')+'</td><td><span class="st '+r.st+'">'+slab[r.st]+'</span></td><td>'+esc(r.val)+'</td></tr>';
+  if(sop[r.n]){var ev=r.ev?'<b>本步驟另外驗的指令與輸出</b><pre>'+esc(r.ev)+'</pre>':'';
+   (r.ref?r.ref.split(' '):[]).forEach(function(id){ev+='<b>檢查表 '+esc(id)+' 的指令與輸出</b><pre>'+esc(out[id]||'（無指令輸出，或這次沒執行該區）')+'</pre>'});
+   h+='<tr class="det"><td></td><td colspan="7">'+(ev||'<span class="note">本步驟不檢查</span>')+'</td></tr>'}});
+ $('#stb tbody').innerHTML=h||'<tr><td colspan="8">沒有符合的項目</td></tr>';
+ $$('#stb tr.row').forEach(function(tr){tr.onclick=function(){var n=+tr.dataset.n;sop[n]=!sop[n];sdraw()}});
+ $$('#stb th').forEach(function(th){th.className=(th.dataset.k==='prod'?'c-prod':th.dataset.k==='uat'?'c-uat':'')+(th.dataset.k===ssk?(ssd===1?' asc':' desc'):'')})}
+$$('#stb th').forEach(function(th){th.onclick=function(){if(ssk===th.dataset.k)ssd=-ssd;else{ssk=th.dataset.k;ssd=1}sdraw()}});
+sdraw();
+var sv=document.createElement('div');sv.className='verdict '+(sc.FAIL||sc.WARN||sc.NOTRUN?'v-ng':'v-ok');sv.style.cursor='pointer';
+sv.textContent='新機 SOP STEP 01～23：FAIL '+sc.FAIL+'、WARN '+sc.WARN+'、PASS '+sc.PASS+(sc.NOTRUN?'、未跑 '+sc.NOTRUN:'')+'（點我看「5 SOP STEP 01～23」分頁）';
+sv.onclick=function(){show('p5');SF=sc.FAIL?'FAIL':'ALL';sdraw()};$('#verdict').appendChild(sv);
 setF('ALL');
 })();
 </script></body></html>
 H2
 } > "$HTML"
+}
+
+# ============================================================
+# SOP STEP 01～23 對照（v1.6.5）：主機組「[SOP]新機安裝步驟」每一步這台有沒有做到
+#   有對應檢查表項次的 → 直接引用該項結果（取最差的）；檢查表沒有、但 SOP 有明確值的 → 這裡另外驗
+#   這裡的新驗證只出現在 SOP 分頁，不算進檢查表統計（使用者規則：檢查表沒有的不混進去）
+#   密碼一律不比對明文，只看「有沒有設」
+# ============================================================
+declare -a S_STEP S_DO S_PROD S_UAT S_REF S_ST S_VAL S_EV
+st_rank() { case $1 in FAIL) echo 5;; WARN) echo 4;; PASS) echo 3;; INFO) echo 2;; NA) echo 1;; *) echo 0;; esac; }
+sop_run() {   # 每個參數＝一個指令，回傳「$ 指令」＋輸出
+    local c; for c in "$@"; do echo "\$ $c"; ( eval "$c" ) 2>&1 | head -40; done
+}
+sop_pkgs() {   # RHEL：用 --whatprovides（RHEL 9 起 dstat 由 pcp-system-tools 提供）；回傳缺的
+    local p miss=""
+    for p in "$@"; do
+        rpm -q --whatprovides "$p" >/dev/null 2>&1 || command -v "$p" >/dev/null 2>&1 || miss+="$p "
+    done
+    echo "$miss"
+}
+# sop_add STEP 做什麼 正式機要求 測試機要求 "對應項次" [本步新驗證結果 本步結果說明 本步證據]
+sop_add() {
+    local refs=$5 st=${6:-} val=${7:-} ev=${8:-} r i best=0 rk hit=0 rv="" miss="" one
+    for r in $refs; do   # 「項次」或「項次:說明關鍵字」（同項次有多個結果時只取相關那個）
+        one=0
+        for i in "${!R_ID[@]}"; do
+            [[ ${R_ID[$i]} == "${r%%:*}" ]] || continue
+            [[ $r != *:* || ${R_DESC[$i]} == *"${r#*:}"* ]] || continue
+            hit=1; one=1; rk=$(st_rank "${R_ST[$i]}")
+            (( rk > best )) && best=$rk
+            rv+="${R_ID[$i]} ${R_DESC[$i]}：${R_ST[$i]}；"
+        done
+        (( one )) || miss+="${r%%:*} "
+    done
+    local manual=0; [[ $st == MANUAL ]] && { manual=1; st=INFO; }   # MANUAL＝要人工確認：最多只能 INFO，不讓別項的 PASS 蓋掉
+    if [[ -n $st ]]; then rk=$(st_rank "$st"); (( rk > best )) && best=$rk; fi
+    local fin
+    case $best in 5) fin=FAIL;; 4) fin=WARN;; 3) fin=PASS;; 2) fin=INFO;; 1) fin=NA;; *) fin=NOTRUN;; esac
+    miss=${miss% }
+    (( manual )) && [[ $fin == PASS ]] && fin=INFO
+    [[ -n $miss && ( $fin == PASS || $fin == INFO || $fin == NA ) ]] && fin=NOTRUN   # 有對應區沒跑，不能給綠燈
+    [[ -n $refs && $hit == 0 && -z $st ]] && val="對應區這次沒勾選執行（$miss）"
+    [[ -n $miss && ( $hit == 1 || -n $st ) ]] && val+="（對應區 $miss 這次沒執行）"
+    S_STEP+=("$1"); S_DO+=("$2"); S_PROD+=("$3"); S_UAT+=("$4"); S_REF+=("$refs"); S_ST+=("$fin")
+    rv=${rv%；}; S_VAL+=("$val${val:+${rv:+；}}$rv"); S_EV+=("$ev")
+}
+chk_sop() {
+    S_STEP=(); S_DO=(); S_PROD=(); S_UAT=(); S_REF=(); S_ST=(); S_VAL=(); S_EV=()
+    local same="同正式機" st val ev x m
+    # STEP 01 另驗 /etc/hosts 有一筆「本機IP 短主機名 短主機名.網域」（使用者 2026-12-02 要求，範例格式：IP  SVR01  SVR01.<DNS_SEARCH>）
+    local hn_s hn_f ips hip=""
+    hn_s=$(hostname -s 2>/dev/null); hn_f="$hn_s${DNS_SEARCH:+.$DNS_SEARCH}"
+    ips=$(ip -4 -o addr 2>/dev/null | awk '$2!="lo"{split($4,a,"/");print a[1]}' | xargs)
+    for x in $ips; do   # 同一行要同時有短名與完整名（不分大小寫，# 之後不算）
+        awk -v ip="$x" -v s="${hn_s,,}" -v f="${hn_f,,}" '$1==ip{a=0;b=0;for(i=2;i<=NF;i++){h=tolower($i); if(h ~ /^#/) break; if(h==s) a=1; if(h==f) b=1} if(a&&b) ok=1} END{exit !ok}' /etc/hosts 2>/dev/null && hip+="$x "
+    done
+    if [[ -n $hip ]]; then st=PASS; val="/etc/hosts 有：${hip% } $hn_s $hn_f"
+    else st=FAIL; val="/etc/hosts 沒有「${ips%% *} $hn_s $hn_f」這一筆"; fi
+    sop_add 01 "設定主機名稱（hostnamectl --static）；/etc/hosts 加一筆「IP 主機名 主機名.網域」" "設成規劃的主機名；/etc/hosts 有本機 IP＋短名＋完整名" "$same" "1.2" \
+        "$st" "$val" "$(sop_run "hostnamectl --static" "timeout 5 hostname -f" "ip -4 -br addr" "grep -v '^\s*#' /etc/hosts")"
+    sop_add 02 "網路確認；設定 root、系統帳號密碼" "root、系統帳號都有密碼" "$same" "1.5" \
+        "$(x=$(passwd -S "$SYS_ACCOUNT" 2>/dev/null | awk '{print $2}'); [[ $x == P || $x == PS ]] && echo PASS || echo FAIL)" \
+        "系統帳號密碼狀態：$(x=$(passwd -S "$SYS_ACCOUNT" 2>/dev/null | awk '{print $2}'); echo "${x:-沒有此帳號}")" \
+        "$(sop_run "passwd -S root" "passwd -S ${SYS_ACCOUNT@Q}")"
+    sop_add 03 "SSH 設定（sshd_config）" "停用弱加密（SOP 未寫改哪一行，以檢查表 3.1 為準）" "$same" "3.1"
+    sop_add 04 "掛載安裝光碟" "安裝過程動作，不留設定，不檢查" "$same" "" NA "不檢查（安裝過程動作）" ""
+    if [[ $OS_FAMILY == rhel ]]; then
+        ev=$(sop_run "timeout 20 dnf -q -C repolist 2>/dev/null || timeout 20 yum -q -C repolist" "ls /etc/yum.repos.d/")
+        val="只列出（Satellite 註冊後改用 Satellite repo，見 STEP 21）"
+        sop_add 05 "建立 BaseOS repo（光碟）" "只列出、不判對錯" "$same" "" INFO "$val" "$ev"
+        sop_add 06 "建立 AppStream repo（光碟）" "只列出、不判對錯" "$same" "" INFO "$val" "$ev"
+        sop_add 07 "驗證 repo（dnf repolist）" "只列出、不判對錯" "$same" "" INFO "$val" "$ev"
+        m=$(sop_pkgs net-tools chrony ftp telnet unzip net-snmp net-snmp-utils audispd-plugins sysstat bind-utils yum-utils sos)
+        sop_add 08 "安裝套件（net-tools chrony ftp telnet unzip net-snmp(-utils) audispd-plugins sysstat bind-utils yum-utils sos）" "全部已裝" "$same" "1.11 1.20" \
+            "$([[ -z $m ]] && echo PASS || echo FAIL)" "STEP 08 套件：${m:+缺 }${m:-全部已裝}" \
+            "$(sop_run "rpm -q --whatprovides net-tools chrony ftp telnet unzip net-snmp net-snmp-utils audispd-plugins sysstat bind-utils yum-utils sos")"
+    else
+        for x in 05 06 07; do sop_add $x "建立／驗證光碟 repo（RHEL 步驟）" "RHEL 才適用" "$same" "" NA "Debian 系不適用" ""; done
+        sop_add 08 "安裝套件" "全部已裝" "$same" "1.11 1.20"
+    fi
+    sop_add 09 "DNS（90-dns-none.conf、resolv.conf）" "依機房 DNS＋search" "$same" "1.3:DNS"
+    sop_add 10 "Chrony 校時、時區 Asia/Taipei、maxdistance" "指向機房 NTP、時區台北" "$same" "2.6"
+    sop_add 11 "SNMP（加 community、停 public）" "有公司 community、無 public" "$same" "1.10 3.4"
+    sop_add 12 "停用 firewalld" "停用" "$same" "1.8:防火牆"
+    sop_add 13 "GRUB 設定" "SOP 只寫 vi，未寫改什麼，不檢查" "$same" "" NA "不檢查（SOP 未寫內容）" ""
+    st=PASS; svc_active postfix && st=FAIL
+    sop_add 14 "停 postfix、SELinux 改 disabled" "SELinux disabled、postfix 停" "$same" "1.8:SELinux" "$st" \
+        "postfix：$(systemctl is-active postfix 2>/dev/null || true)" "$(sop_run "systemctl is-active postfix" "command -v getenforce >/dev/null && getenforce" "grep -E '^SELINUX=' /etc/selinux/config")"
+    x=$(getent shadow "$SYS_ACCOUNT" 2>/dev/null | cut -d: -f5)
+    if ! id "$SYS_ACCOUNT" >/dev/null 2>&1; then st=FAIL; val="沒有系統帳號"
+    elif [[ -z $(getent shadow "$SYS_ACCOUNT" 2>/dev/null) ]]; then st=WARN; val="系統帳號在，但讀不到 shadow（非本機帳號？）請人工確認不過期"
+    elif [[ $x == 99999 || $x == -1 || -z $x ]]; then
+        if [[ $GOLIVE_ENV == UAT ]]; then st=PASS; val="系統帳號在、密碼不過期（最長天數 ${x:-不限}）"
+        else st=MANUAL; val="系統帳號在、密碼不過期（最長天數 ${x:-不限}）；固定密碼請人工確認"; fi
+    else st=FAIL; val="系統帳號密碼最長天數 $x（應 99999）"; fi
+    sop_add 15 "建立系統帳號、設固定密碼、chage -M 99999" "帳號在＋不過期；【要改成公司固定密碼】（工具不比對明文，人工確認）；不可 sudo" "帳號在＋不過期；【不改密碼】；可 sudo" "1.17" \
+        "$st" "$val" "$(sop_run "id ${SYS_ACCOUNT@Q}" "chage -l ${SYS_ACCOUNT@Q}")"
+    sop_add 16 "SUID shell" "存在且有 SUID" "$same" "1.18"
+    local pmax pmin plen; pmax=$(awk '$1=="PASS_MAX_DAYS"{v=$2} END{print v}' /etc/login.defs 2>/dev/null)
+    pmin=$(awk '$1=="PASS_MIN_DAYS"{v=$2} END{print v}' /etc/login.defs 2>/dev/null); plen=$(awk '$1=="PASS_MIN_LEN"{v=$2} END{print v}' /etc/login.defs 2>/dev/null)
+    st=PASS; [[ ${pmax:-99999} =~ ^[0-9]+$ && ${pmax:-99999} -le 90 && ${pmax:-0} -ge 1 && ${pmin:-0} =~ ^[0-9]+$ && ${pmin:-0} -ge 1 && ${plen:-0} =~ ^[0-9]+$ && ${plen:-0} -ge 8 ]] || st=FAIL
+    sop_add 17 "密碼原則（login.defs）" "最長 90 天、最短 1 天、長度 8 以上" "$same" "2.1" "$st" \
+        "最長 ${pmax:-未設}／最短 ${pmin:-未設}／長度 ${plen:-未設}" "$(sop_run "grep -E '^PASS_(MAX_DAYS|MIN_DAYS|MIN_LEN)' /etc/login.defs")"
+    if command -v authselect >/dev/null; then
+        x=$(authselect current 2>/dev/null); m=""
+        grep -qi 'sssd' <<<"$x" || m+="sssd "
+        for ev in with-faillock without-nullok with-pwhistory with-sudo; do grep -qw -- "$ev" <<<"$x" || m+="$ev "; done
+        sop_add 18 "authselect：sssd＋with-faillock、without-nullok、with-pwhistory、with-sudo" "全部啟用" "$same" "" \
+            "$([[ -z $m ]] && echo PASS || echo FAIL)" "${m:+缺 }${m:-全部已啟用}" "$(sop_run "authselect current")"
+    elif [[ $OS_FAMILY == rhel ]]; then
+        sop_add 18 "authselect 設定" "全部啟用" "$same" "" FAIL "沒有 authselect 指令" ""
+    else sop_add 18 "authselect 設定（RHEL 步驟）" "RHEL 才適用" "$same" "" NA "Debian 系不適用" ""; fi
+    sop_add 19 "audit／rsyslog／faillock／pwquality" "auditd 執行中（SOP 只寫 vi，未寫內容）" "$same" "2.2:auditd"
+    x=$(cat "$BASHRC" /etc/profile /etc/profile.d/*.sh 2>/dev/null | grep -vE '^\s*#'); m=""
+    grep -Eq '^\s*(export\s+)?HISTSIZE=.?5000.?(\s|;|$)' <<<"$x" || m+="HISTSIZE=5000 "
+    grep -Eq '^\s*(export\s+)?HISTFILESIZE=.?5000.?(\s|;|$)' <<<"$x" || m+="HISTFILESIZE=5000 "
+    grep -Eq '^\s*(export\s+)?HISTTIMEFORMAT=' <<<"$x" || m+="HISTTIMEFORMAT "
+    sop_add 20 "指令歷史（HISTSIZE、HISTFILESIZE=5000、HISTTIMEFORMAT）" "三個都設" "$same" "2.2:指令歷史" \
+        "$([[ -z $m ]] && echo PASS || echo FAIL)" "${m:+缺 }${m:-三個都有}" "$(sop_run "grep -hE 'HIST(SIZE|FILESIZE|TIMEFORMAT)' $BASHRC /etc/profile /etc/profile.d/*.sh")"
+    sop_add 21 "Satellite 註冊" "已註冊" "$same" "1.16"
+    sop_add 22 "FCB 掃描＋排程" "排程在、報告無 Non-Compliant" "$same" "2.7 2.8"
+    if [[ $OS_FAMILY == rhel ]]; then
+        m=$(sop_pkgs sysstat dstat sos yum-utils)
+        sop_add 23 "補裝 sysstat dstat sos yum-utils" "全部已裝" "$same" "1.20" \
+            "$([[ -z $m ]] && echo PASS || echo FAIL)" "STEP 23 套件：${m:+缺 }${m:-全部已裝}" "$(sop_run "rpm -q --whatprovides sysstat dstat sos yum-utils" "command -v dstat")"
+    else sop_add 23 "補裝套件" "全部已裝" "$same" "1.20"; fi
+    # 文字報告＋終端機摘要
+    local i c_f=0 c_w=0 c_p=0
+    { echo; echo "==================== SOP STEP 01～23 對照（環境：$( [[ $GOLIVE_ENV == UAT ]] && echo 測試機，看「測試機要求」 || echo 正式機，看「正式機要求」 )）===================="
+      for i in "${!S_STEP[@]}"; do
+          printf "\n##S%s %s\n結果：%s｜對應檢查表：%s\n正式機：%s\n測試機：%s\n本機：%s\n" "${S_STEP[$i]}" "${S_DO[$i]}" "${S_ST[$i]}" "$(sed -E 's/:[^ ]*//g' <<<"${S_REF[$i]:-檢查表沒有}")" "${S_PROD[$i]}" "${S_UAT[$i]}" "${S_VAL[$i]}"
+          [[ -n ${S_EV[$i]} ]] && echo "${S_EV[$i]}"
+      done; } >> "$RPT"
+    for i in "${!S_ST[@]}"; do case ${S_ST[$i]} in FAIL) ((c_f++));; WARN) ((c_w++));; PASS) ((c_p++));; esac; done
+    echo; echo -e "${BG_Y} SOP STEP 01～23 對照 ${C_0}  ${C_G}PASS $c_p${C_0}  ${C_R}FAIL $c_f${C_0}  ${C_Y}WARN $c_w${C_0}（明細見 HTML「SOP STEP 01～23」分頁）"
+    for i in "${!S_ST[@]}"; do
+        [[ ${S_ST[$i]} == FAIL || ${S_ST[$i]} == WARN ]] && printf "  STEP %s %-5s %s：%s\n" "${S_STEP[$i]}" "${S_ST[$i]}" "${S_DO[$i]}" "${S_VAL[$i]}"
+    done
 }
 
 # ============================================================
@@ -847,16 +1022,17 @@ run_selected() {   # $1 = 以空白分隔的區編號，例 "1 3 7"
     REV="$OUT_DIR/GoLive_Review_${HOST}_${DATE}.txt"
     FIX="$OUT_DIR/GoLive_Fix_${HOST}_${DATE}.sh"
     HTML="$OUT_DIR/GoLive_Report_${HOST}_${DATE}.html"
-    { echo "伺服器上線前檢查 v1.6.4 — ${HOST} — $(date '+%F %T')"; echo "OS: ${OS_NAME} (family=${OS_FAMILY})"
+    { echo "伺服器上線前檢查 v1.6.5 — ${HOST} — $(date '+%F %T')"; echo "OS: ${OS_NAME} (family=${OS_FAMILY})"
       echo "環境：$( [[ $GOLIVE_ENV == UAT ]] && echo 測試（UAT） || echo 正式（PROD） )"; echo "執行項目：$1"; } > "$RPT"
     if [[ -s ${FIXLOG:-} ]]; then { echo; echo "==================== 本次自動設定紀錄（以下檢查結果是設定後的）===================="; cat "$FIXLOG"; echo; } >> "$RPT"; fi
     resolve_site
-    echo -e "\n${C_B}伺服器上線前檢查 v1.6.4${C_0}  ${HOST}  ${OS_NAME}  [${OS_FAMILY}]"
+    echo -e "\n${C_B}伺服器上線前檢查 v1.6.5${C_0}  ${HOST}  ${OS_NAME}  [${OS_FAMILY}]"
     if [[ $HAS_SYSTEMD == 0 ]]; then
         rpt_item "0.1" "systemd"
         done_item "0.1" "systemd 環境" WARN "沒有 systemd，服務類判定（防火牆/自動更新/各服務）不可靠" "systemd" ""
     fi
     local n; for n in $1; do "chk_$n"; done
+    chk_sop
     write_outputs
 }
 
@@ -928,7 +1104,7 @@ letters_to_nums() {  # "137" → "1 3 7"
 draw_menu() {
     local i mark ptr
     printf '\033[H\033[2J'
-    echo -e "${C_B} 伺服器上線前檢查 v1.6.4${C_0}   主機 ${HOST}   ${OS_NAME} [${OS_FAMILY}]"
+    echo -e "${C_B} 伺服器上線前檢查 v1.6.5${C_0}   主機 ${HOST}   ${OS_NAME} [${OS_FAMILY}]"
     echo " ──────────────────────────────────────────────"
     for i in "${!MENU_KEYS[@]}"; do
         [[ ${SEL[$i]} == 1 ]] && mark="${C_G}[x]${C_0}" || mark="[ ]"
