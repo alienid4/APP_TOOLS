@@ -26,12 +26,13 @@ SITE_MAP=(
 # ---- 其他內部值 ---------------------------------------------------------
 SMTP_SERVER="<填入>"          # 1.21  postfix relayhost（OneNote MAIL SERVER 頁）
 SNMP_COMMUNITY="<填入>"       # 1.10  SNMP rocommunity（SOP STEP 11）
+# AUTO_ACCOUNTS="ansible"       # 1.6 自動化帳號（不算 AP 帳號，可有 sudo），多個用空白隔開
 # GOLIVE_ENV="PROD"            # 正式 PROD／測試 UAT；不設就每次執行時問（也可用 -e 指定）
 SYS_ACCOUNT="<填入>"           # 1.17  系統管理帳號（SOP STEP 15）
-SYS_UID="<填入>"                 # 1.17
-SYS_GID="<填入>"                 # 1.17
+SYS_UID="<填入>"                 # （v1.6.4 起不檢查，可留空）
+SYS_GID="<填入>"                 # （v1.6.4 起不檢查，可留空）
 SUID_SHELL="<填入>"           # 1.18  SUID shell 路徑（SOP STEP 16）
-MGMT_HOSTS="<填入>"           # 1.19  要 ssh-copy-id 到本機的管理主機（空白分隔）
+MGMT_HOSTS="<填入>"           # （v1.6.4 起不檢查 1.19，可留空）
 AV_PROC_REGEX="ds_agent|apexone|TmCCSF|tmsm"        # 1.12  防毒程序名（grep -E）；新主機 ps -ef 確認後再調整
 AV_INSTALL_HINT='<填入>'    # 1.12  找不到防毒時，Fix 檔提示的安裝檔位置
 

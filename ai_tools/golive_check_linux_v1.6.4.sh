@@ -1,6 +1,6 @@
 #!/bin/bash
 # ============================================================
-# 伺服器上線前檢查 v1.6.3（測試版）
+# 伺服器上線前檢查 v1.6.4（測試版）
 #   v1.1 2026-12-02：內部值移到 golive_site.conf、加 chrony maxdistance、防毒認不到改 WARN
 #   v1.2 2026-12-02：依 Antigravity 檢核修 SELinux/TLS/FCB/sshd 誤判、/tmp 與 conf 權限、community 遮罩、選單 F3
 #   v1.3 2026-12-02：加 HTML 報告
@@ -8,6 +8,7 @@
 #   v1.6.1 2026-12-02：1.6 不檢查自動化帳號（AUTO_ACCOUNTS，預設 ansible）
 #   v1.6.2 2026-12-02：conf_lines 加 -h（多檔 grep 會帶檔名前綴，2.6 chrony／maxdistance、sudoers 判斷全被誤判）；chrony 修正改 sed $a（檔尾沒換行也不黏行）；2.8 加找 /tmp/FCB_*.txt、Non 改數第 2 欄、列出沒過的項次與名稱
 #   v1.6.3 2026-12-02：-F 沒有可自動設定的項目、或回答不設定時，把第一次檢查的完整結果印出來（原本只印一行摘要，使用者以為沒全部檢查）
+#   v1.6.4 2026-12-02：使用者「檢查表沒有就別加，亂加反而出事」→ 1.17 拿掉 UID/GID 比對（只留正式機不可 sudo）、1.19 管理主機金鑰整項拿掉；設定檔不再必填 SYS_UID/SYS_GID/MGMT_HOSTS；1.17 可 sudo 時列出授權來源（群組＋sudoers 檔名:設定行，文字報告另附 sudo -l）
 #   v1.6 2026-12-02：加環境（-e PROD|UAT，沒給就問；golive_site.conf 可設 GOLIVE_ENV）：測試機 4 WhatsUp、5.4 ArcSight 判 N/A；1.17 正式機 系統帳號 不可有 sudo、測試機可以
 #   v1.5 2026-12-02：加 --fix（-F）＝檢查→備份→自動套用可自動的修正→再檢查出最終報告；2.6 chrony、2.7 排程改可自動
 #   v1.4.2 2026-12-02：2.8 沒報告建議照排程同一行手動跑一次；1.19 不算 Satellite foreman-proxy 金鑰、註解去重；3.3 沒裝 openssl 時，有服務監聽 TLS port 就 WARN（沒測到≠不適用），沒服務才 N/A
@@ -25,9 +26,9 @@
 #   4. GoLive_Report_<host>_<date>.html — 同上內容的網頁版（版面比照 SOP 附錄 C 勾選表，可排序、點開看指令輸出）
 #   5. GoLive_<host>_<date>.tar.gz
 #
-# 用法：sudo bash golive_check_linux_v1.6.3.sh        進選單（1-7 勾選、↑↓ 移動、Enter 執行、R 全部、F3/q 離開）
-#       sudo bash golive_check_linux_v1.6.3.sh -a     全部執行
-#       sudo bash golive_check_linux_v1.6.3.sh -c 13  只跑 1、3 區
+# 用法：sudo bash golive_check_linux_v1.6.4.sh        進選單（1-7 勾選、↑↓ 移動、Enter 執行、R 全部、F3/q 離開）
+#       sudo bash golive_check_linux_v1.6.4.sh -a     全部執行
+#       sudo bash golive_check_linux_v1.6.4.sh -c 13  只跑 1、3 區
 # ============================================================
 
 # 不用 set -o pipefail：本腳本大量 `cmd | grep -q`，pipefail 會因 SIGPIPE 間歇誤判（v1.2 拿掉）
@@ -63,12 +64,12 @@ done
 # shellcheck source=/dev/null
 . "$SITE_CONF"
 MISS_CONF=""
-for v in NTP_SERVER DNS_SEARCH SNMP_COMMUNITY SYS_ACCOUNT SYS_UID SYS_GID SUID_SHELL SMTP_SERVER MGMT_HOSTS; do
+for v in NTP_SERVER DNS_SEARCH SNMP_COMMUNITY SYS_ACCOUNT SUID_SHELL SMTP_SERVER; do
     [[ -z ${!v} || ${!v} == *"<填入>"* ]] && MISS_CONF+="$v "
 done
 CHRONY_MAXDIST=${CHRONY_MAXDIST:-30.0}
 AV_PROC_REGEX=${AV_PROC_REGEX:-ds_agent}
-[[ $SYS_UID =~ ^[0-9]+$ && $SYS_GID =~ ^[0-9]+$ ]] || MISS_CONF+="SYS_UID/SYS_GID(要數字) "
+
 [[ $SYS_ACCOUNT =~ ^[a-z_][a-z0-9_-]*$ ]] || MISS_CONF+="SYS_ACCOUNT(只能小寫英數_-) "
 [[ $SUID_SHELL =~ ^/[A-Za-z0-9._/-]+$ ]] || MISS_CONF+="SUID_SHELL(要絕對路徑) "
 [[ $AV_PROC_REGEX =~ ^[A-Za-z0-9_|.-]+$ ]] || MISS_CONF+="AV_PROC_REGEX(只能英數與|) "
@@ -87,7 +88,6 @@ SNMP_MASK="${SNMP_COMMUNITY:0:2}****"   # 報告裡只顯示前 2 碼
 NTP_DEFAULT=$NTP_SERVER
 TIMEZONE="Asia/Taipei"                # 2.2  SOP STEP 10
 AP_ACCOUNTS=""                        # 5.4  AP 帳號；空白＝UID>=1000 且非系統帳號
-SSH_KEY_MIN=3                         # 6.1  root authorized_keys 至少幾把（SOP：三台管理主機）
 FCB_REPORT_GLOB="/tmp/FCB_*.txt /opt/fcb/FCB_*.txt /opt/fcb/*/FCB_*.txt /root/FCB_*.txt"  # 2026-12-02 測試機實查：fcbrhel.sh 把報告寫到 /tmp/FCB_<主機>_<IP>.txt
 FCB_MAX_AGE_DAYS=35                   # 10.2 FCB 報告最舊幾天內
 TLS_PORTS="443 8443"                  # 11.4 要測 TLS 舊版的本機 port
@@ -388,23 +388,30 @@ else
 fi
 
 # ---- 以下為補充（檢查表沒列、SOP 有要求）----
-rpt_item "1.17" "系統帳號（補充，SOP STEP 15）"; rpt_cmd "id ${SYS_ACCOUNT@Q}" "getent group ${SYS_ACCOUNT@Q}" "chage -l ${SYS_ACCOUNT@Q}"
+rpt_item "1.17" "系統帳號提權（補充，使用者規則）"; rpt_cmd "id ${SYS_ACCOUNT@Q}" "sudo -n -l -U ${SYS_ACCOUNT@Q}"
+# 2026-12-02 使用者：檢查表沒有、拿不出原文依據的不要檢查 → 拿掉 UID/GID 比對，只留「正式機不可 sudo」（使用者親定）
 if ! id "$SYS_ACCOUNT" >/dev/null 2>&1; then
-    done_item "1.17" "$SYS_ACCOUNT 帳號（補充）" FAIL "不存在" "uid/gid $SYS_UID" "groupadd -g $SYS_GID $SYS_ACCOUNT && useradd -u $SYS_UID -g $SYS_ACCOUNT $SYS_ACCOUNT  # 密碼人工設"
+    done_item "1.17" "$SYS_ACCOUNT 提權（補充）" INFO "沒有 $SYS_ACCOUNT 帳號，不檢查" "-" ""
 else
-    U=$(id -u "$SYS_ACCOUNT"); G=$(id -g "$SYS_ACCOUNT")
-    MAXD=$(chage -l "$SYS_ACCOUNT" 2>/dev/null | awk -F: '/Maximum|最長/{gsub(/ /,"",$2);print $2}')
-    if [[ $U == "$SYS_UID" && $G == "$SYS_GID" ]]; then
-        done_item "1.17" "$SYS_ACCOUNT 帳號（補充）" PASS "uid=$U gid=$G maxdays=${MAXD:-?}" "uid/gid $SYS_UID" ""
-    else
-        done_item "1.17" "$SYS_ACCOUNT 帳號（補充）" FAIL "uid=$U gid=$G" "uid/gid $SYS_UID" "# UID/GID 不符，人工處理（會影響檔案擁有者）"
-    fi
-    SP=""
-    id -nG "$SYS_ACCOUNT" 2>/dev/null | grep -Eqw 'sudo|wheel|admin|root' && SP+="群組 "
+    SP=""; SPDET=""
+    SGRP=$(id -nG "$SYS_ACCOUNT" 2>/dev/null | tr ' ' '\n' | grep -Ex 'sudo|wheel|admin|root' | xargs)
+    [[ -n $SGRP ]] && SP+="群組 "
     if command -v sudo >/dev/null; then sudo -n -l -U "$SYS_ACCOUNT" 2>/dev/null | grep -Eq '^\s+\((ALL|root)[^)]*\)' && SP+="sudoers "
     else conf_lines /etc/sudoers /etc/sudoers.d/* | grep -Eq "^\s*$SYS_ACCOUNT\s+\S+\s*=\s*\((ALL|root)" && SP+="sudoers "; fi
-    if [[ $GOLIVE_ENV == UAT ]]; then done_item "1.17" "$SYS_ACCOUNT 提權（測試機可以）" INFO "${SP:+可 sudo（$SP）}${SP:-不能 sudo}" "測試機可 sudo" ""
-    elif [[ -n $SP ]]; then done_item "1.17" "$SYS_ACCOUNT 不可提權（正式機）" FAIL "可 sudo（$SP）" "不能 sudo" "# 正式機 $SYS_ACCOUNT 不可提權：移出 wheel/sudo 群組（gpasswd -d $SYS_ACCOUNT wheel），並刪 /etc/sudoers.d 裡它的設定（visudo 檢查）"
+    # 2026-12-02 使用者：「要把 sudo 的設定 PO 出來，表示他有 sudo 權限」→ 列出實際授權的設定行（檔名:內容）
+    if [[ -n $SP ]]; then
+        SRE="$SYS_ACCOUNT"; for g in $SGRP; do SRE+="|%$g"; done
+        SPDET=$(grep -HEv '^\s*(#|$)' /etc/sudoers /etc/sudoers.d/* 2>/dev/null | grep -E "^[^:]+:\s*($SRE)\s" | grep -v ':\s*Defaults' | head -5)
+        [[ -n $SGRP ]] && SPDET="群組 $SGRP；${SPDET:+$'\n'$SPDET}"
+        { echo "授權來源（$SYS_ACCOUNT 為什麼可以 sudo）："; echo "  id: $(id "$SYS_ACCOUNT" 2>/dev/null)"
+          grep -HEv '^\s*(#|$)' /etc/sudoers /etc/sudoers.d/* 2>/dev/null | grep -E "^[^:]+:\s*($SRE)\s" | sed 's/^/  /'
+          command -v sudo >/dev/null && sudo -n -l -U "$SYS_ACCOUNT" 2>/dev/null | grep -E '^\s+\(' | sed 's/^/  sudo -l: /'; } >> "$RPT"
+        SPDET=$(tr '\n' ' ' <<<"$SPDET" | sed 's/  */ /g; s/ $//')
+    fi
+    if [[ $GOLIVE_ENV == UAT ]]; then
+        if [[ -n $SP ]]; then SPV="可 sudo：${SPDET:-$SP}"; else SPV="不能 sudo"; fi
+        done_item "1.17" "$SYS_ACCOUNT 提權（測試機可以）" INFO "$SPV" "測試機可 sudo" ""
+    elif [[ -n $SP ]]; then done_item "1.17" "$SYS_ACCOUNT 不可提權（正式機）" FAIL "可 sudo：${SPDET:-$SP}" "不能 sudo" "# 正式機 $SYS_ACCOUNT 不可提權：移出 wheel/sudo 群組（gpasswd -d $SYS_ACCOUNT wheel），並刪 /etc/sudoers.d 裡它的設定（visudo 檢查）"
     else done_item "1.17" "$SYS_ACCOUNT 不可提權（正式機）" PASS "不能 sudo" "不能 sudo" ""; fi
 fi
 
@@ -413,17 +420,7 @@ if [[ -u $SUID_SHELL ]]; then done_item "1.18" "SUID shell（補充）" PASS "$S
 elif [[ -e $SUID_SHELL ]]; then done_item "1.18" "SUID shell（補充）" INFO "$SUID_SHELL 存在但無 SUID" "依 SOP" ""
 else done_item "1.18" "SUID shell（補充）" INFO "$SUID_SHELL 不存在" "依 SOP" ""; fi
 
-rpt_item "1.19" "管理主機 SSH 金鑰（補充）"; rpt_cmd "awk '{print \$1, \$NF}' /root/.ssh/authorized_keys"
-KEYRE='(^|[ ,"])(ssh-(rsa|ed25519|dss)|ecdsa-sha2-[a-z0-9-]+|sk-[a-z0-9@.-]+) AAAA'   # 含 from=/command= 前綴
-AK=$(grep -Ev '^\s*#' /root/.ssh/authorized_keys 2>/dev/null | grep -E "$KEYRE")
-SATK=$(grep -c 'foreman-proxy@' <<<"$AK")   # Satellite remote execution 金鑰，不是管理主機的，不算
-AK=$(grep -v 'foreman-proxy@' <<<"$AK")
-NK=$(grep -Eo "(ssh-|ecdsa-|sk-)[^ ]+ AAAA[^ ]+" <<<"$AK" | sort -u | wc -l); NK=${NK:-0}   # 同一把重複貼只算一次
-CMT=$(awk 'NF{print $NF}' <<<"$AK" | sort -u | xargs)
-SATN=""; [[ $SATK -gt 0 ]] && SATN="（另有 Satellite foreman-proxy 金鑰 $SATK 行，不算）"
-echo "管理主機金鑰 $NK 把：${CMT:-無} $SATN" >> "$RPT"
-if [[ $NK -ge $SSH_KEY_MIN ]]; then done_item "1.19" "管理主機 SSH 金鑰（補充）" PASS "$NK 把: $CMT$SATN" ">= $SSH_KEY_MIN 把" ""
-else done_item "1.19" "管理主機 SSH 金鑰（補充）" FAIL "$NK 把: ${CMT:-無}$SATN" ">= $SSH_KEY_MIN 把" "# 從 $MGMT_HOSTS 各執行 ssh-copy-id root@<本機>"; fi
+# 1.19 管理主機 SSH 金鑰：2026-12-02 使用者要求拿掉（檢查表沒有）
 
 rpt_item "1.20" "其他必裝套件（補充，SOP STEP 08、23）"; MISS=""
 for p in $PKGS; do [[ $p == telnet || $p == ftp ]] && continue; pkg_ok "$p" || MISS+="$p "; done
@@ -764,7 +761,7 @@ pre{background:#1e2420;color:#dfe8e2;padding:10px;border-radius:4px;overflow:aut
 </style>
 H1
     echo "<title>上線前檢查報告 $(h_esc "$HOST") $(h_esc "$DATE")</title></head><body>"
-    echo "<header><h1>伺服器上線前檢查報告</h1><div class=\"sub\">依公司「伺服器上線前檢查表」Linux 欄＋主機組新機安裝 SOP｜檢查工具 v1.6.3｜項次與公司檢查表相同（1 基本設定…7 其他；Linux 欄 N/A 的列照樣佔號；「補充」為檢查表外的 SOP 項目）</div></header>"
+    echo "<header><h1>伺服器上線前檢查報告</h1><div class=\"sub\">依公司「伺服器上線前檢查表」Linux 欄＋主機組新機安裝 SOP｜檢查工具 v1.6.4｜項次與公司檢查表相同（1 基本設定…7 其他；Linux 欄 N/A 的列照樣佔號；「補充」為檢查表外的 SOP 項目）</div></header>"
     echo '<nav><button data-p="p1" class="on">1 結論</button><button data-p="p2">2 勾選表</button><button data-p="p3">3 修正建議</button><button data-p="p4">4 指令紀錄</button></nav><main>'
     echo '<section id="p1" class="panel on"><div class="info">'
     echo "<div><b>主機名</b>$(h_esc "$HOST")</div><div><b>IP</b>$(h_esc "${ip_now:--}")</div><div><b>機房</b>$(h_esc "${SITE_NAME:-未知（新網段請問網路組）}")</div>"
@@ -850,11 +847,11 @@ run_selected() {   # $1 = 以空白分隔的區編號，例 "1 3 7"
     REV="$OUT_DIR/GoLive_Review_${HOST}_${DATE}.txt"
     FIX="$OUT_DIR/GoLive_Fix_${HOST}_${DATE}.sh"
     HTML="$OUT_DIR/GoLive_Report_${HOST}_${DATE}.html"
-    { echo "伺服器上線前檢查 v1.6.3 — ${HOST} — $(date '+%F %T')"; echo "OS: ${OS_NAME} (family=${OS_FAMILY})"
+    { echo "伺服器上線前檢查 v1.6.4 — ${HOST} — $(date '+%F %T')"; echo "OS: ${OS_NAME} (family=${OS_FAMILY})"
       echo "環境：$( [[ $GOLIVE_ENV == UAT ]] && echo 測試（UAT） || echo 正式（PROD） )"; echo "執行項目：$1"; } > "$RPT"
     if [[ -s ${FIXLOG:-} ]]; then { echo; echo "==================== 本次自動設定紀錄（以下檢查結果是設定後的）===================="; cat "$FIXLOG"; echo; } >> "$RPT"; fi
     resolve_site
-    echo -e "\n${C_B}伺服器上線前檢查 v1.6.3${C_0}  ${HOST}  ${OS_NAME}  [${OS_FAMILY}]"
+    echo -e "\n${C_B}伺服器上線前檢查 v1.6.4${C_0}  ${HOST}  ${OS_NAME}  [${OS_FAMILY}]"
     if [[ $HAS_SYSTEMD == 0 ]]; then
         rpt_item "0.1" "systemd"
         done_item "0.1" "systemd 環境" WARN "沒有 systemd，服務類判定（防火牆/自動更新/各服務）不可靠" "systemd" ""
@@ -931,7 +928,7 @@ letters_to_nums() {  # "137" → "1 3 7"
 draw_menu() {
     local i mark ptr
     printf '\033[H\033[2J'
-    echo -e "${C_B} 伺服器上線前檢查 v1.6.3${C_0}   主機 ${HOST}   ${OS_NAME} [${OS_FAMILY}]"
+    echo -e "${C_B} 伺服器上線前檢查 v1.6.4${C_0}   主機 ${HOST}   ${OS_NAME} [${OS_FAMILY}]"
     echo " ──────────────────────────────────────────────"
     for i in "${!MENU_KEYS[@]}"; do
         [[ ${SEL[$i]} == 1 ]] && mark="${C_G}[x]${C_0}" || mark="[ ]"
