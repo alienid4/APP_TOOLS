@@ -1,12 +1,13 @@
 #!/bin/bash
 # ============================================================
-# 伺服器上線前檢查 v1.6.2（測試版）
+# 伺服器上線前檢查 v1.6.3（測試版）
 #   v1.1 2026-12-02：內部值移到 golive_site.conf、加 chrony maxdistance、防毒認不到改 WARN
 #   v1.2 2026-12-02：依 Antigravity 檢核修 SELinux/TLS/FCB/sshd 誤判、/tmp 與 conf 權限、community 遮罩、選單 F3
 #   v1.3 2026-12-02：加 HTML 報告
 #   v1.4 2026-12-02：項次改成跟公司檢查表一樣（1 基本設定…7 其他）；報告每項「##項次 名稱」＋一行一個指令
 #   v1.6.1 2026-12-02：1.6 不檢查自動化帳號（AUTO_ACCOUNTS，預設 ansible）
 #   v1.6.2 2026-12-02：conf_lines 加 -h（多檔 grep 會帶檔名前綴，2.6 chrony／maxdistance、sudoers 判斷全被誤判）；chrony 修正改 sed $a（檔尾沒換行也不黏行）；2.8 加找 /tmp/FCB_*.txt、Non 改數第 2 欄、列出沒過的項次與名稱
+#   v1.6.3 2026-12-02：-F 沒有可自動設定的項目、或回答不設定時，把第一次檢查的完整結果印出來（原本只印一行摘要，使用者以為沒全部檢查）
 #   v1.6 2026-12-02：加環境（-e PROD|UAT，沒給就問；golive_site.conf 可設 GOLIVE_ENV）：測試機 4 WhatsUp、5.4 ArcSight 判 N/A；1.17 正式機 系統帳號 不可有 sudo、測試機可以
 #   v1.5 2026-12-02：加 --fix（-F）＝檢查→備份→自動套用可自動的修正→再檢查出最終報告；2.6 chrony、2.7 排程改可自動
 #   v1.4.2 2026-12-02：2.8 沒報告建議照排程同一行手動跑一次；1.19 不算 Satellite foreman-proxy 金鑰、註解去重；3.3 沒裝 openssl 時，有服務監聽 TLS port 就 WARN（沒測到≠不適用），沒服務才 N/A
@@ -24,9 +25,9 @@
 #   4. GoLive_Report_<host>_<date>.html — 同上內容的網頁版（版面比照 SOP 附錄 C 勾選表，可排序、點開看指令輸出）
 #   5. GoLive_<host>_<date>.tar.gz
 #
-# 用法：sudo bash golive_check_linux_v1.6.2.sh        進選單（1-7 勾選、↑↓ 移動、Enter 執行、R 全部、F3/q 離開）
-#       sudo bash golive_check_linux_v1.6.2.sh -a     全部執行
-#       sudo bash golive_check_linux_v1.6.2.sh -c 13  只跑 1、3 區
+# 用法：sudo bash golive_check_linux_v1.6.3.sh        進選單（1-7 勾選、↑↓ 移動、Enter 執行、R 全部、F3/q 離開）
+#       sudo bash golive_check_linux_v1.6.3.sh -a     全部執行
+#       sudo bash golive_check_linux_v1.6.3.sh -c 13  只跑 1、3 區
 # ============================================================
 
 # 不用 set -o pipefail：本腳本大量 `cmd | grep -q`，pipefail 會因 SIGPIPE 間歇誤判（v1.2 拿掉）
@@ -763,7 +764,7 @@ pre{background:#1e2420;color:#dfe8e2;padding:10px;border-radius:4px;overflow:aut
 </style>
 H1
     echo "<title>上線前檢查報告 $(h_esc "$HOST") $(h_esc "$DATE")</title></head><body>"
-    echo "<header><h1>伺服器上線前檢查報告</h1><div class=\"sub\">依公司「伺服器上線前檢查表」Linux 欄＋主機組新機安裝 SOP｜檢查工具 v1.6.2｜項次與公司檢查表相同（1 基本設定…7 其他；Linux 欄 N/A 的列照樣佔號；「補充」為檢查表外的 SOP 項目）</div></header>"
+    echo "<header><h1>伺服器上線前檢查報告</h1><div class=\"sub\">依公司「伺服器上線前檢查表」Linux 欄＋主機組新機安裝 SOP｜檢查工具 v1.6.3｜項次與公司檢查表相同（1 基本設定…7 其他；Linux 欄 N/A 的列照樣佔號；「補充」為檢查表外的 SOP 項目）</div></header>"
     echo '<nav><button data-p="p1" class="on">1 結論</button><button data-p="p2">2 勾選表</button><button data-p="p3">3 修正建議</button><button data-p="p4">4 指令紀錄</button></nav><main>'
     echo '<section id="p1" class="panel on"><div class="info">'
     echo "<div><b>主機名</b>$(h_esc "$HOST")</div><div><b>IP</b>$(h_esc "${ip_now:--}")</div><div><b>機房</b>$(h_esc "${SITE_NAME:-未知（新網段請問網路組）}")</div>"
@@ -849,11 +850,11 @@ run_selected() {   # $1 = 以空白分隔的區編號，例 "1 3 7"
     REV="$OUT_DIR/GoLive_Review_${HOST}_${DATE}.txt"
     FIX="$OUT_DIR/GoLive_Fix_${HOST}_${DATE}.sh"
     HTML="$OUT_DIR/GoLive_Report_${HOST}_${DATE}.html"
-    { echo "伺服器上線前檢查 v1.6.2 — ${HOST} — $(date '+%F %T')"; echo "OS: ${OS_NAME} (family=${OS_FAMILY})"
+    { echo "伺服器上線前檢查 v1.6.3 — ${HOST} — $(date '+%F %T')"; echo "OS: ${OS_NAME} (family=${OS_FAMILY})"
       echo "環境：$( [[ $GOLIVE_ENV == UAT ]] && echo 測試（UAT） || echo 正式（PROD） )"; echo "執行項目：$1"; } > "$RPT"
     if [[ -s ${FIXLOG:-} ]]; then { echo; echo "==================== 本次自動設定紀錄（以下檢查結果是設定後的）===================="; cat "$FIXLOG"; echo; } >> "$RPT"; fi
     resolve_site
-    echo -e "\n${C_B}伺服器上線前檢查 v1.6.2${C_0}  ${HOST}  ${OS_NAME}  [${OS_FAMILY}]"
+    echo -e "\n${C_B}伺服器上線前檢查 v1.6.3${C_0}  ${HOST}  ${OS_NAME}  [${OS_FAMILY}]"
     if [[ $HAS_SYSTEMD == 0 ]]; then
         rpt_item "0.1" "systemd"
         done_item "0.1" "systemd 環境" WARN "沒有 systemd，服務類判定（防火牆/自動更新/各服務）不可靠" "systemd" ""
@@ -873,7 +874,7 @@ run_fix() {   # $1 = yes 不問；回傳＝自動設定失敗的項數
     if [[ $1 != yes ]] && ! { : </dev/tty; } 2>/dev/null; then echo "沒有終端機可確認，要自動設定請加 -y"; return 2; fi
     local WD; WD=$(mktemp -d /tmp/golive_fix_XXXX) || return 2; chmod 700 "$WD"
     trap 'rm -rf "$WD"' RETURN
-    echo -e "\n${C_B}【1/3】第一次檢查（設定前）${C_0}"; run_selected "$all" >/dev/null
+    echo -e "\n${C_B}【1/3】第一次檢查（設定前）${C_0}"; run_selected "$all" >"$WD/first.out" 2>&1
     local first_dir=$OUT_DIR
     local i cmd seen="" todo=() ids=() manual=()
     for i in "${!R_ID[@]}"; do
@@ -886,10 +887,10 @@ run_fix() {   # $1 = yes 不問；回傳＝自動設定失敗的項數
     done
     echo -e "設定前：FAIL $CNT_FAIL／WARN $CNT_WARN；可自動設定 ${#todo[@]} 項、要人工 ${#manual[@]} 項（設定前報告：$first_dir）"
     for i in "${!todo[@]}"; do echo "  [$((i+1))] ${ids[$i]}"; echo "      ${todo[$i]}"; done
-    if (( ${#todo[@]} == 0 )); then echo "沒有可自動設定的項目，報告就是上面那份。"; return 0; fi
+    if (( ${#todo[@]} == 0 )); then cat "$WD/first.out"; echo -e "\n沒有可自動設定的項目，以上就是完整檢查結果（報告：$first_dir）。"; return 0; fi
     if [[ $1 != yes ]]; then
         local ans; read -r -p "以上 ${#todo[@]} 項會改這台的設定（請確認已有 VM snapshot），要執行嗎？(y/N) " ans </dev/tty || ans=n
-        [[ $ans == y || $ans == Y ]] || { echo "不設定。報告就是上面那份：$first_dir"; return 0; }
+        [[ $ans == y || $ans == Y ]] || { cat "$WD/first.out"; echo -e "\n不設定。以上就是完整檢查結果（報告：$first_dir）。"; return 0; }
     fi
     FIXLOG="$WD/fixlog"; : > "$FIXLOG"
     local BK="/root/golive_backup_$(date +%Y%m%d_%H%M%S)" f
@@ -930,7 +931,7 @@ letters_to_nums() {  # "137" → "1 3 7"
 draw_menu() {
     local i mark ptr
     printf '\033[H\033[2J'
-    echo -e "${C_B} 伺服器上線前檢查 v1.6.2${C_0}   主機 ${HOST}   ${OS_NAME} [${OS_FAMILY}]"
+    echo -e "${C_B} 伺服器上線前檢查 v1.6.3${C_0}   主機 ${HOST}   ${OS_NAME} [${OS_FAMILY}]"
     echo " ──────────────────────────────────────────────"
     for i in "${!MENU_KEYS[@]}"; do
         [[ ${SEL[$i]} == 1 ]] && mark="${C_G}[x]${C_0}" || mark="[ ]"
