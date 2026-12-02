@@ -1,12 +1,13 @@
 #!/bin/bash
 # ============================================================
-# 伺服器上線前檢查 v1.3（測試版）
+# 伺服器上線前檢查 v1.4（測試版）
 #   v1.1 2026-12-02：內部值移到 golive_site.conf、加 chrony maxdistance、防毒認不到改 WARN
 #   v1.2 2026-12-02：依 Antigravity 檢核修 SELinux/TLS/FCB/sshd 誤判、/tmp 與 conf 權限、community 遮罩、選單 F3
 #   v1.3 2026-12-02：加 HTML 報告
+#   v1.4 2026-12-02：項次改成跟公司檢查表一樣（1 基本設定…7 其他）；報告每項「##項次 名稱」＋一行一個指令
 #   依據 1：公司「伺服器上線前檢查表」Linux 欄
 #   依據 2：主機組「[SOP]新機安裝步驟」（2026-04-21 版 STEP 01~23）
-#   強化項目（密碼/鎖定/稽核）以 FCB 強化檢核報告為準，不重複檢查
+#   強化項目（密碼/鎖定）以 FCB 強化檢核報告為準（2.1 只收集，判定看 2.8）
 # 適用：RHEL/Rocky/Alma 8/9（SOP 主流程）、Debian 10~12 / Ubuntu 20.04+
 # 性質：**只讀**。不改任何設定；Fix 檔只產生、不執行。
 #
@@ -17,9 +18,9 @@
 #   4. GoLive_Report_<host>_<date>.html — 同上內容的網頁版（版面比照 SOP 附錄 C 勾選表，可排序、點開看指令輸出）
 #   5. GoLive_<host>_<date>.tar.gz
 #
-# 用法：sudo bash golive_check_linux_v1.sh        進選單（A-L 勾選、↑↓ 移動、Enter 執行、R 全部、F3/q 離開）
+# 用法：sudo bash golive_check_linux_v1.sh        進選單（1-7 勾選、↑↓ 移動、Enter 執行、R 全部、F3/q 離開）
 #       sudo bash golive_check_linux_v1.sh -a     全部執行
-#       sudo bash golive_check_linux_v1.sh -c AJ  只跑 A、J 項
+#       sudo bash golive_check_linux_v1.sh -c 13  只跑 1、3 區
 # ============================================================
 
 # 不用 set -o pipefail：本腳本大量 `cmd | grep -q`，pipefail 會因 SIGPIPE 間歇誤判（v1.2 拿掉）
@@ -149,10 +150,14 @@ show_done() {
 }
 show_progress() { printf "  ${C_D}[%-5s] %s ...${C_0}\r" "$1" "$2"; }
 cat_header()  { echo; echo -e "${BG_Y} $1 ${C_0}"; printf "\n==================== %s ====================\n" "$1" >> "$RPT"; }
-rpt_item()    { printf "\n--- [%s] %s ---\n" "$1" "$2" >> "$RPT"; show_progress "$1" "$2"; }
-rpt_cmd()     {   # 指令與輸出寫進報告；SNMP community 一律遮罩
-    local out; out=$( ( eval "$*" ) 2>&1 )
-    { echo "# ${*//"$SNMP_COMMUNITY"/$SNMP_MASK}"; echo "${out//"$SNMP_COMMUNITY"/$SNMP_MASK}"; } >> "$RPT"
+rpt_item()    { printf "\n##%s %s\n" "$1" "$2" >> "$RPT"; show_progress "$1" "$2"; }
+rpt_cmd()     {   # 每個參數＝一個指令：先印指令一行、再印輸出；SNMP community 一律遮罩
+    local c out show
+    for c in "$@"; do
+        out=$( ( eval "$c" ) 2>&1 )
+        show=${c//conf_lines /"grep -Ev '^\s*(#|\$)' "}   # 報告上顯示真的指令，人可以直接複製去跑
+        { echo "${show//"$SNMP_COMMUNITY"/$SNMP_MASK}"; [[ -n $out ]] && echo "${out//"$SNMP_COMMUNITY"/$SNMP_MASK}"; } >> "$RPT"
+    done
 }
 done_item()   { add_result "$@"; show_done "$1" "$2" "$3" "$4"; }
 svc_active()  { systemctl is-active --quiet "$1" 2>/dev/null; }
@@ -198,31 +203,42 @@ dns_site_of() {   # 目前 DNS 清單 → 完整包含哪一地的 DNS
 }
 
 # ============================================================
-# 類別1 主機識別（Word 基本設定／SOP STEP 01、02、09）
+# 項次＝公司「伺服器上線前檢查表」由上往下（v1.4 起）
+#   1 基本設定  2 基本設定(Policy)  3 弱點修補  4 WhatsUP  5 ARCSight  6 防網頁/檔案竄改  7 其他
+#   檢查表 Linux 欄 N/A 的列照樣佔號碼（標 N/A），號碼跟紙本一一對得上。
+#   檢查表沒有、但 SOP 要求的項目，接在該區最後面，說明加「（補充）」。
+# ============================================================
+na_item()     { rpt_item "$1" "$2"; echo "（檢查表 Linux 欄 N/A：$3）" >> "$RPT"; done_item "$1" "$2" NA "$3" "N/A" ""; }
+manual_item() { rpt_item "$1" "$2"; echo "（人工確認：$3）" >> "$RPT"; done_item "$1" "$2" INFO "$3" "人工確認" ""; }
+
+# ============================================================
+# 1 基本設定
 # ============================================================
 chk_1() {
-cat_header "類別1 主機識別"
+cat_header "1 基本設定"
 
-rpt_item "1.0" "作業系統版本"; rpt_cmd "cat /etc/os-release | head -5; uname -r"
-done_item "1.0" "作業系統版本" INFO "$OS_NAME" "-" ""
+rpt_item "1.1" "作業系統版本"
+if [[ -f /etc/redhat-release ]]; then rpt_cmd "cat /etc/redhat-release"
+else rpt_cmd "cat /etc/debian_version" "grep PRETTY_NAME /etc/os-release"; fi
+rpt_cmd "uname -r"
+done_item "1.1" "作業系統版本" INFO "$( [[ -f /etc/redhat-release ]] && cat /etc/redhat-release || echo "$OS_NAME" )" "-" ""
 
-rpt_item "1.1" "主機名"; rpt_cmd "hostnamectl 2>/dev/null || hostname"
+rpt_item "1.2" "電腦名稱"; rpt_cmd "hostname"
 HN=$(hostname)
-if [[ -z $EXPECT_HOSTNAME ]]; then done_item "1.1" "主機名" INFO "$HN" "-" ""
-elif [[ ${HN,,} == "${EXPECT_HOSTNAME,,}" ]]; then done_item "1.1" "主機名" PASS "$HN" "$EXPECT_HOSTNAME" ""
-else done_item "1.1" "主機名" FAIL "$HN" "$EXPECT_HOSTNAME" "hostnamectl set-hostname $EXPECT_HOSTNAME --static"; fi
+if [[ -z $EXPECT_HOSTNAME ]]; then done_item "1.2" "電腦名稱" INFO "$HN" "-" ""
+elif [[ ${HN,,} == "${EXPECT_HOSTNAME,,}" ]]; then done_item "1.2" "電腦名稱" PASS "$HN" "$EXPECT_HOSTNAME" ""
+else done_item "1.2" "電腦名稱" FAIL "$HN" "$EXPECT_HOSTNAME" "hostnamectl set-hostname $EXPECT_HOSTNAME --static"; fi
 
-rpt_item "1.2" "IP"; rpt_cmd "ip -4 -br addr"
+rpt_item "1.3" "IP／DNS"
+rpt_cmd "ip -4 -br addr" "cat /etc/resolv.conf" "ls /etc/NetworkManager/conf.d/"
 IPS=$(ip -4 -o addr 2>/dev/null | awk '$2!="lo"{split($4,a,"/");print a[1]}' | xargs)
-if [[ -z $EXPECT_IP ]]; then done_item "1.2" "IP" INFO "$IPS" "-" ""
-elif [[ " $IPS " == *" $EXPECT_IP "* ]]; then done_item "1.2" "IP" PASS "$IPS" "$EXPECT_IP" ""
-else done_item "1.2" "IP" FAIL "$IPS" "$EXPECT_IP" "# IP 不符，人工確認網卡設定"; fi
-
-rpt_item "1.3" "DNS"; rpt_cmd "conf_lines /etc/resolv.conf; ls /etc/NetworkManager/conf.d/ 2>/dev/null"
+if [[ -z $EXPECT_IP ]]; then done_item "1.3" "IP" INFO "$IPS" "-" ""
+elif [[ " $IPS " == *" $EXPECT_IP "* ]]; then done_item "1.3" "IP" PASS "$IPS" "$EXPECT_IP" ""
+else done_item "1.3" "IP" FAIL "$IPS" "$EXPECT_IP" "# IP 不符，人工確認網卡設定"; fi
 DNS_NOW=$(awk '/^nameserver/{print $2}' /etc/resolv.conf 2>/dev/null | xargs); MISS=""
 DNS_AT=$(dns_site_of "$DNS_NOW")
 WANT_DNS=${EXPECT_DNS:-$SITE_DNS}
-echo "# 地點判斷：IP=$IPS → ${SITE_CIDR:-網段表查無} ${SITE_NAME:-}；目前 DNS 屬：${DNS_AT:-不屬任何一地}" >> "$RPT"
+echo "（地點判斷：IP=$IPS → ${SITE_CIDR:-網段表查無} ${SITE_NAME:-}；目前 DNS 屬：${DNS_AT:-不屬任何一地}）" >> "$RPT"
 for d in $WANT_DNS; do [[ " $DNS_NOW " == *" $d "* ]] || MISS+="$d "; done
 if [[ -n $WANT_DNS && -z $MISS ]]; then
     done_item "1.3" "DNS（${SITE_NAME:-指定}）" PASS "$DNS_NOW" "$WANT_DNS" ""
@@ -233,144 +249,22 @@ elif [[ -n $DNS_AT ]]; then
 else
     done_item "1.3" "DNS（地點未知）" FAIL "${DNS_NOW:-無}" "$(for e in "${SITE_DNS_SETS[@]}"; do printf '%s/' "${e%%|*}"; done | sed 's#/$##')其中一組" "# 依所在地點設 DNS"
 fi
-
-rpt_item "1.4" "DNS search 網域"
 SRCH=$(awk '/^(search|domain)/{$1="";print}' /etc/resolv.conf 2>/dev/null | xargs)
-if [[ " $SRCH " == *" $DNS_SEARCH "* ]]; then done_item "1.4" "DNS search" PASS "$SRCH" "$DNS_SEARCH" ""
-else done_item "1.4" "DNS search" FAIL "${SRCH:-未設}" "$DNS_SEARCH" "# resolv.conf 加 search $DNS_SEARCH"; fi
+if [[ " $SRCH " == *" $DNS_SEARCH "* ]]; then done_item "1.3" "DNS search" PASS "$SRCH" "$DNS_SEARCH" ""
+else done_item "1.3" "DNS search" FAIL "${SRCH:-未設}" "$DNS_SEARCH" "# resolv.conf 加 search $DNS_SEARCH"; fi
 
-# ============================================================
-# 類別2 校時（SOP STEP 10；Word：不需或 AP 決定）
-# ============================================================
-}
-chk_2() {
-cat_header "類別2 校時"
+na_item "1.4" "HDD Raid 工具安裝" "Windows 項目"
 
-CHRONY_ALL="$CHRONY_CONF /etc/chrony.d/*.conf /etc/chrony/conf.d/*.conf /etc/chrony/sources.d/*.sources"
-rpt_item "2.1" "chrony 校時來源"; rpt_cmd "systemctl is-active $CHRONY_SVC; conf_lines $CHRONY_ALL | grep -E '^(server|pool)'; chronyc sources 2>/dev/null; chronyc tracking 2>/dev/null"
-if ! svc_active "$CHRONY_SVC"; then
-    done_item "2.1" "chrony 校時" FAIL "$CHRONY_SVC 未執行" "執行中，指向 $NTP_SERVER" "systemctl enable --now $CHRONY_SVC"
-elif conf_lines $CHRONY_ALL | awk -v s="$NTP_SERVER" '($1=="server"||$1=="pool") && $2==s{f=1} END{exit !f}'; then
-    done_item "2.1" "chrony 校時" PASS "指向 $NTP_SERVER" "$NTP_SERVER" ""
-else
-    done_item "2.1" "chrony 校時" FAIL "未指向 $NTP_SERVER" "$NTP_SERVER" "# 照 SOP STEP 10 在 $CHRONY_CONF 加 pool $NTP_SERVER iburst 後重啟"
-fi
-
-rpt_item "2.2" "時區"; rpt_cmd "timedatectl 2>/dev/null"
-TZ_NOW=$(timedatectl show -p Timezone --value 2>/dev/null)
-if [[ $TZ_NOW == "$TIMEZONE" ]]; then done_item "2.2" "時區" PASS "$TZ_NOW" "$TIMEZONE" ""
-else done_item "2.2" "時區" FAIL "${TZ_NOW:-未知}" "$TIMEZONE" "timedatectl set-timezone $TIMEZONE"; fi
-
-rpt_item "2.3" "chrony maxdistance（SOP STEP 10）"; rpt_cmd "conf_lines $CHRONY_CONF | grep -E '^maxdistance'"
-MD=$(conf_lines $CHRONY_ALL | awk '$1=="maxdistance"{print $2}' | tail -1)
-if [[ -n $MD ]] && awk -v a="$MD" -v b="$CHRONY_MAXDIST" 'BEGIN{exit !(a+0==b+0)}'; then
-    done_item "2.3" "chrony maxdistance" PASS "maxdistance $MD" "$CHRONY_MAXDIST" ""
-else
-    done_item "2.3" "chrony maxdistance" WARN "${MD:+maxdistance }${MD:-未設}" "$CHRONY_MAXDIST" "echo 'maxdistance $CHRONY_MAXDIST' >> $CHRONY_CONF && systemctl restart $CHRONY_SVC"
-fi
-
-# ============================================================
-# 類別3 SNMP（Word SNMP/#Public；SOP STEP 11）
-# ============================================================
-}
-chk_3() {
-cat_header "類別3 SNMP"
-
-rpt_item "3.1" "SNMP community"; rpt_cmd "systemctl is-active $SNMP_SVC; conf_lines $SNMP_CONF | grep -Ei 'community|com2sec'"
-if [[ ! -f $SNMP_CONF ]]; then
-    done_item "3.1" "SNMP community" FAIL "未安裝" "snmpd 執行中+$SNMP_MASK" "$PKG_INSTALL $( [[ $OS_FAMILY == deb ]] && echo snmpd || echo net-snmp )"
-elif ! svc_active "$SNMP_SVC"; then
-    done_item "3.1" "SNMP community" FAIL "未執行" "執行中" "systemctl enable --now $SNMP_SVC"
-elif conf_lines "$SNMP_CONF" | awk -v c="$SNMP_COMMUNITY" '$1=="rocommunity" && $2==c{f=1} END{exit !f}'; then
-    done_item "3.1" "SNMP community" PASS "執行中, rocommunity $SNMP_MASK" "$SNMP_MASK" ""
-else
-    done_item "3.1" "SNMP community" FAIL "缺 rocommunity $SNMP_MASK" "$SNMP_MASK" "# 照 SOP STEP 11 在 $SNMP_CONF 加 rocommunity <community>（值見 golive_site.conf）後重啟 $SNMP_SVC"
-fi
-
-rpt_item "3.2" "SNMP public 停用"; rpt_cmd "conf_lines $SNMP_CONF | grep -Ei 'public|notConfigUser'"
-if conf_lines "$SNMP_CONF" | grep -Eqi '\bpublic\b|com2sec\s+notConfigUser'; then
-    done_item "3.2" "SNMP public 停用" FAIL "仍有 public/notConfigUser" "無" "sed -i 's/^com2sec notConfigUser/#com2sec notConfigUser/' $SNMP_CONF  # public 行人工註解"
-else done_item "3.2" "SNMP public 停用" PASS "無 public" "無" ""; fi
-
-# ============================================================
-# 類別4 防火牆／SELinux（Word 關閉防火牆；SOP STEP 12、14）
-# ============================================================
-}
-chk_4() {
-cat_header "類別4 防火牆與 SELinux"
-
-rpt_item "4.1" "防火牆關閉"
-if [[ $OS_FAMILY == rhel ]]; then
-    rpt_cmd "systemctl is-active firewalld; systemctl is-enabled firewalld; systemctl is-active nftables iptables; nft list ruleset 2>/dev/null | head -20"
-    FW=""
-    { svc_active firewalld || svc_enabled firewalld; } && FW+="firewalld "
-    svc_active nftables && FW+="nftables "; svc_active iptables && FW+="iptables "
-    nft list ruleset 2>/dev/null | grep -Eq '\b(drop|reject)\b' && FW+="nft有drop規則 "
-    if [[ -n $FW ]]; then
-        done_item "4.1" "防火牆關閉" FAIL "$FW" "停用" "systemctl disable --now firewalld nftables iptables"
-    else done_item "4.1" "防火牆關閉" PASS "firewalld/nftables 停用" "停用" ""; fi
-else
-    rpt_cmd "command -v ufw >/dev/null && ufw status; systemctl is-active nftables; nft list ruleset 2>/dev/null | head -20"
-    FW=""
-    command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q 'Status: active' && FW+="ufw "
-    svc_active nftables && FW+="nftables "
-    nft list ruleset 2>/dev/null | grep -Eq '\b(drop|reject)\b' && FW+="nft有drop規則 "
-    if [[ -z $FW ]]; then done_item "4.1" "防火牆關閉" PASS "未啟用" "停用" ""
-    else done_item "4.1" "防火牆關閉" FAIL "$FW" "停用" "ufw disable; systemctl disable --now nftables"; fi
-fi
-
-rpt_item "4.2" "SELinux 關閉"
-if [[ $OS_FAMILY == rhel ]]; then
-    rpt_cmd "getenforce; grep ^SELINUX= /etc/selinux/config"
-    SE_NOW=$(getenforce 2>/dev/null); SE_CFG=$(awk -F= '/^SELINUX=/{print $2}' /etc/selinux/config 2>/dev/null)
-    if [[ $SE_CFG == disabled && $SE_NOW == Disabled ]]; then done_item "4.2" "SELinux 關閉" PASS "設定=$SE_CFG 目前=$SE_NOW" "disabled" ""
-    elif [[ $SE_CFG == disabled ]]; then
-        done_item "4.2" "SELinux 關閉" WARN "設定=disabled 但目前=$SE_NOW（尚未重開機？）" "目前=Disabled" ""
-    else done_item "4.2" "SELinux 關閉" FAIL "設定=${SE_CFG:-無} 目前=$SE_NOW" "disabled" "sed -i 's/^SELINUX=.*/SELINUX=disabled/' /etc/selinux/config  # 需重開機$( (( OS_VER >= 9 )) && echo '；RHEL 9 另依官方文件用 grubby --update-kernel ALL --args selinux=0' )"; fi
-else
-    rpt_cmd "command -v aa-status >/dev/null && aa-status --enabled && echo AppArmor enabled"
-    done_item "4.2" "SELinux 關閉" NA "Debian 系無 SELinux（AppArmor 不在 SOP 範圍）" "N/A" ""
-fi
-
-# ============================================================
-# 類別5 帳號與權限（Word root/AP 帳號；SOP STEP 15、16）
-# ============================================================
-}
-chk_5() {
-cat_header "類別5 帳號與權限"
-
-rpt_item "5.1" "$SYS_ACCOUNT 帳號"; rpt_cmd "id ${SYS_ACCOUNT@Q}; getent group ${SYS_ACCOUNT@Q}; chage -l ${SYS_ACCOUNT@Q}"
-if ! id "$SYS_ACCOUNT" >/dev/null 2>&1; then
-    done_item "5.1" "$SYS_ACCOUNT 帳號" FAIL "不存在" "uid/gid $SYS_UID" "groupadd -g $SYS_GID $SYS_ACCOUNT && useradd -u $SYS_UID -g $SYS_ACCOUNT $SYS_ACCOUNT  # 密碼人工設"
-else
-    U=$(id -u "$SYS_ACCOUNT"); G=$(id -g "$SYS_ACCOUNT")
-    MAXD=$(chage -l "$SYS_ACCOUNT" 2>/dev/null | awk -F: '/Maximum|最長/{gsub(/ /,"",$2);print $2}')
-    if [[ $U == "$SYS_UID" && $G == "$SYS_GID" ]]; then
-        done_item "5.1" "$SYS_ACCOUNT 帳號" PASS "uid=$U gid=$G maxdays=${MAXD:-?}" "uid/gid $SYS_UID" ""
-    else
-        done_item "5.1" "$SYS_ACCOUNT 帳號" FAIL "uid=$U gid=$G" "uid/gid $SYS_UID" "# UID/GID 不符，人工處理（會影響檔案擁有者）"
-    fi
-fi
-
-rpt_item "5.2" "root 密碼設定"; rpt_cmd "passwd -S root"
+rpt_item "1.5" "root 密碼設定"; rpt_cmd "passwd -S root"
 RST=$(passwd -S root 2>/dev/null | awk '{print $2}')
 case "$RST" in
-    P|PS) done_item "5.2" "root 密碼設定" PASS "已設($RST)" "已設密碼" "" ;;
-    L|LK) done_item "5.2" "root 密碼設定" WARN "root 已鎖定($RST)" "已設密碼" "" ;;
-    *)    done_item "5.2" "root 密碼設定" FAIL "${RST:-未知}" "已設密碼" "passwd root  # 人工輸入" ;;
+    P|PS) done_item "1.5" "root 密碼設定" PASS "已設($RST)" "已設密碼" "" ;;
+    L|LK) done_item "1.5" "root 密碼設定" WARN "root 已鎖定($RST)" "已設密碼" "" ;;
+    *)    done_item "1.5" "root 密碼設定" FAIL "${RST:-未知}" "已設密碼" "passwd root  # 人工輸入" ;;
 esac
 
-rpt_item "5.3" "SUID shell（SOP STEP 16）"; rpt_cmd "ls -l ${SUID_SHELL@Q}"
-if [[ -u $SUID_SHELL ]]; then
-    done_item "5.3" "SUID shell" PASS "$SUID_SHELL 有 SUID" "依 SOP STEP 16" ""
-elif [[ -e $SUID_SHELL ]]; then
-    done_item "5.3" "SUID shell" INFO "$SUID_SHELL 存在但無 SUID" "依 SOP" ""
-else
-    done_item "5.3" "SUID shell" INFO "$SUID_SHELL 不存在" "依 SOP" ""
-fi
-
-rpt_item "5.4" "AP 帳號無 root 權限"
-rpt_cmd "awk -F: '\$3==0' /etc/passwd; getent group sudo wheel admin; conf_lines /etc/sudoers /etc/sudoers.d/* | grep -v ^Defaults"
+rpt_item "1.6" "AP 帳號禁用 root 權限"
+rpt_cmd "awk -F: '\$3==0' /etc/passwd" "getent group sudo wheel admin" "conf_lines /etc/sudoers /etc/sudoers.d/* | grep -v ^Defaults"
 UID0=$(awk -F: '$3==0 && $1!="root"{print $1}' /etc/passwd | xargs)
 [[ -z $AP_ACCOUNTS ]] && AP_ACCOUNTS=$(awk -F: -v s="$SYS_ACCOUNT" '$3>=1000 && $3<60000 && $1!=s{print $1}' /etc/passwd | xargs)
 PRIV=""
@@ -382,185 +276,250 @@ for u in $AP_ACCOUNTS; do
         conf_lines /etc/sudoers /etc/sudoers.d/* | grep -Eq "^\s*$u\s+\S+\s*=\s*\((ALL|root)" && PRIV+="$u(sudoers) "
     fi
 done
-if [[ -n $UID0 ]]; then done_item "5.4" "AP 帳號無 root 權限" FAIL "UID0: $UID0" "只有 root 為 UID0" "# 人工處理 $UID0"
-elif [[ -n $PRIV ]]; then done_item "5.4" "AP 帳號無 root 權限" FAIL "$PRIV" "AP 無 sudo" "# gpasswd -d <帳號> wheel|sudo；檢查 sudoers.d"
-else done_item "5.4" "AP 帳號無 root 權限" PASS "檢查: ${AP_ACCOUNTS:-無 AP 帳號}" "AP 無 sudo" ""; fi
+if [[ -n $UID0 ]]; then done_item "1.6" "AP 帳號禁用 root 權限" FAIL "UID0: $UID0" "只有 root 為 UID0" "# 人工處理 $UID0"
+elif [[ -n $PRIV ]]; then done_item "1.6" "AP 帳號禁用 root 權限" FAIL "$PRIV" "AP 無 sudo" "# gpasswd -d <帳號> wheel|sudo；檢查 sudoers.d"
+else done_item "1.6" "AP 帳號禁用 root 權限" PASS "檢查: ${AP_ACCOUNTS:-無 AP 帳號}" "AP 無 sudo" ""; fi
 
-# ============================================================
-# 類別6 管理主機 SSH 金鑰（SOP 開頭 ssh-copy-id）
-# ============================================================
-}
-chk_6() {
-cat_header "類別6 SSH 金鑰"
-rpt_item "6.1" "root authorized_keys"; rpt_cmd "awk '{print \$1, \$NF}' /root/.ssh/authorized_keys"
-KEYRE='(^|[ ,"])(ssh-(rsa|ed25519|dss)|ecdsa-sha2-[a-z0-9-]+|sk-[a-z0-9@.-]+) AAAA'   # 含 from=/command= 前綴
-NK=$(grep -Ev '^\s*#' /root/.ssh/authorized_keys 2>/dev/null | grep -Eo "(ssh-|ecdsa-|sk-)[^ ]+ AAAA[^ ]+" | sort -u | wc -l); NK=${NK:-0}   # 同一把重複貼只算一次
-CMT=$(grep -Ev '^\s*#' /root/.ssh/authorized_keys 2>/dev/null | grep -E "$KEYRE" | awk '{print $NF}' | xargs)
-if [[ $NK -ge $SSH_KEY_MIN ]]; then done_item "6.1" "管理主機 SSH 金鑰" PASS "$NK 把: $CMT" ">= $SSH_KEY_MIN 把" ""
-else done_item "6.1" "管理主機 SSH 金鑰" FAIL "$NK 把: ${CMT:-無}" ">= $SSH_KEY_MIN 把" "# 從 $MGMT_HOSTS 各執行 ssh-copy-id root@<本機>"; fi
+na_item "1.7" "開啟遠端桌面" "Windows 項目"
 
-# ============================================================
-# 類別7 套件與更新（Word Telnet/FTP Client、停用自動更新；SOP STEP 08、23）
-# ============================================================
-}
-chk_7() {
-cat_header "類別7 套件與更新"
+rpt_item "1.8" "關閉防火牆（含 SELinux）"
+if [[ $OS_FAMILY == rhel ]]; then
+    rpt_cmd "systemctl is-active firewalld" "systemctl is-enabled firewalld" "systemctl is-active nftables iptables" "nft list ruleset | head -20"
+    FW=""
+    { svc_active firewalld || svc_enabled firewalld; } && FW+="firewalld "
+    svc_active nftables && FW+="nftables "; svc_active iptables && FW+="iptables "
+    nft list ruleset 2>/dev/null | grep -Eq '\b(drop|reject)\b' && FW+="nft有drop規則 "
+    if [[ -n $FW ]]; then
+        done_item "1.8" "關閉防火牆" FAIL "$FW" "停用" "systemctl disable --now firewalld nftables iptables"
+    else done_item "1.8" "關閉防火牆" PASS "firewalld/nftables 停用" "停用" ""; fi
+    rpt_cmd "getenforce" "grep ^SELINUX= /etc/selinux/config"
+    SE_NOW=$(getenforce 2>/dev/null); SE_CFG=$(awk -F= '/^SELINUX=/{print $2}' /etc/selinux/config 2>/dev/null)
+    if [[ $SE_CFG == disabled && $SE_NOW == Disabled ]]; then done_item "1.8" "SELinux 關閉" PASS "設定=$SE_CFG 目前=$SE_NOW" "disabled" ""
+    elif [[ $SE_CFG == disabled ]]; then
+        done_item "1.8" "SELinux 關閉" WARN "設定=disabled 但目前=$SE_NOW（尚未重開機？）" "目前=Disabled" ""
+    else done_item "1.8" "SELinux 關閉" FAIL "設定=${SE_CFG:-無} 目前=$SE_NOW" "disabled" "sed -i 's/^SELINUX=.*/SELINUX=disabled/' /etc/selinux/config  # 需重開機$( (( OS_VER >= 9 )) && echo '；RHEL 9 另依官方文件用 grubby --update-kernel ALL --args selinux=0' )"; fi
+else
+    rpt_cmd "ufw status" "systemctl is-active nftables" "nft list ruleset | head -20"
+    FW=""
+    command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q 'Status: active' && FW+="ufw "
+    svc_active nftables && FW+="nftables "
+    nft list ruleset 2>/dev/null | grep -Eq '\b(drop|reject)\b' && FW+="nft有drop規則 "
+    if [[ -z $FW ]]; then done_item "1.8" "關閉防火牆" PASS "未啟用" "停用" ""
+    else done_item "1.8" "關閉防火牆" FAIL "$FW" "停用" "ufw disable; systemctl disable --now nftables"; fi
+    done_item "1.8" "SELinux 關閉" NA "Debian 系無 SELinux（AppArmor 不在 SOP 範圍）" "N/A" ""
+fi
 
-rpt_item "7.1" "必裝套件"; MISS=""
-for p in $PKGS; do pkg_ok "$p" || MISS+="$p "; done
-echo "# 檢查套件：$PKGS" >> "$RPT"; echo "缺：${MISS:-無}" >> "$RPT"
-if [[ -z $MISS ]]; then done_item "7.1" "必裝套件" PASS "全部已裝" "$(wc -w <<<"$PKGS") 個" ""
-else done_item "7.1" "必裝套件" FAIL "缺 $MISS" "全部已裝" "$PKG_INSTALL $MISS"; fi
+na_item "1.9" "加入網域" "Windows 項目"
 
-rpt_item "7.2" "停用自動更新"
+rpt_item "1.10" "SNMP（新增 community）"; rpt_cmd "systemctl is-active $SNMP_SVC" "conf_lines $SNMP_CONF | grep -Ei 'community|com2sec'"
+if [[ ! -f $SNMP_CONF ]]; then
+    done_item "1.10" "SNMP community" FAIL "未安裝" "snmpd 執行中+$SNMP_MASK" "$PKG_INSTALL $( [[ $OS_FAMILY == deb ]] && echo snmpd || echo net-snmp )"
+elif ! svc_active "$SNMP_SVC"; then
+    done_item "1.10" "SNMP community" FAIL "未執行" "執行中" "systemctl enable --now $SNMP_SVC"
+elif conf_lines "$SNMP_CONF" | awk -v c="$SNMP_COMMUNITY" '$1=="rocommunity" && $2==c{f=1} END{exit !f}'; then
+    done_item "1.10" "SNMP community" PASS "執行中, rocommunity $SNMP_MASK" "$SNMP_MASK" ""
+else
+    done_item "1.10" "SNMP community" FAIL "缺 rocommunity $SNMP_MASK" "$SNMP_MASK" "# 照 SOP STEP 11 在 $SNMP_CONF 加 rocommunity <community>（值見 golive_site.conf）後重啟 $SNMP_SVC"
+fi
+
+rpt_item "1.11" "Telnet／FTP Client 安裝"; rpt_cmd "command -v telnet ftp"
+MISS=""; for p in telnet ftp; do pkg_ok "$p" || command -v "$p" >/dev/null || MISS+="$p "; done
+if [[ -z $MISS ]]; then done_item "1.11" "Telnet／FTP Client" PASS "telnet、ftp 已裝" "已裝" ""
+else done_item "1.11" "Telnet／FTP Client" FAIL "缺 $MISS" "已裝" "$PKG_INSTALL $MISS"; fi
+
+# 公司 Linux 版 ApexOne 實際程序名未查證（2026-12-02）：先認 AV_PROC_REGEX，認不到只給 WARN，不判 FAIL
+rpt_item "1.12" "Trend 防毒安裝"; rpt_cmd "systemctl is-active ds_agent" "ls -d /opt/ds_agent /opt/TrendMicro" "ps -eo comm,args | grep -Ei ${AV_PROC_REGEX@Q}'|trend' | grep -v grep"
+AVP=$(ps -eo args= 2>/dev/null | grep -Ei "$AV_PROC_REGEX" | awk '{n=$1; sub(".*/","",n); if(n!="grep") print n}' | sort -u | xargs)
+if svc_active ds_agent || [[ -n $AVP ]]; then done_item "1.12" "Trend 防毒" PASS "執行中：${AVP:-ds_agent}" "執行中" ""
+elif [[ -d /opt/ds_agent || -d /opt/TrendMicro ]]; then done_item "1.12" "Trend 防毒" WARN "有安裝目錄，但沒認出執行中的程序" "執行中" "# 用 ps -ef | grep -i trend 確認程序名，必要時調 golive_site.conf 的 AV_PROC_REGEX"
+else done_item "1.12" "Trend 防毒" WARN "沒認出防毒程序（程序名待確認）" "執行中" "# 安裝檔：$AV_INSTALL_HINT"; fi
+
+rpt_item "1.13" "實體機硬體管理 IP 設定"; rpt_cmd "systemd-detect-virt"
+VIRT=$(systemd-detect-virt 2>/dev/null)
+if [[ -n $VIRT && $VIRT != none ]]; then done_item "1.13" "硬體管理 IP" NA "虛擬機（$VIRT），不需" "N/A" ""
+elif command -v ipmitool >/dev/null; then
+    rpt_cmd "ipmitool lan print 1 | grep -E 'IP Address|Subnet Mask|Default Gateway IP'"
+    BMC=$(ipmitool lan print 1 2>/dev/null | awk -F: '/^IP Address  /{gsub(/ /,"",$2);print $2}')
+    if [[ -n $BMC && $BMC != 0.0.0.0 ]]; then done_item "1.13" "硬體管理 IP" PASS "BMC IP $BMC" "已設定" ""
+    else done_item "1.13" "硬體管理 IP" FAIL "${BMC:-讀不到}" "已設定" "# 到 iLO/iDRAC 設管理 IP"; fi
+else done_item "1.13" "硬體管理 IP" INFO "實體機，沒有 ipmitool，請到 iLO/iDRAC 確認" "人工確認" ""; fi
+
+na_item "1.14" "UpdateOrchestrator 排程 Reboot 停用" "Windows 項目"
+
+rpt_item "1.15" "停用自動更新"
 if [[ $OS_FAMILY == deb ]]; then
-    rpt_cmd "apt-config dump | grep -i Periodic; systemctl is-enabled apt-daily-upgrade.timer"
+    rpt_cmd "apt-config dump | grep -i Periodic" "systemctl is-enabled apt-daily-upgrade.timer"
     AU=$(apt-config dump 2>/dev/null | awk -F'"' '/APT::Periodic::Unattended-Upgrade /{print $2}')
     if pkg_ok unattended-upgrades && [[ ${AU:-0} != 0 ]]; then
-        done_item "7.2" "停用自動更新" FAIL "unattended-upgrade=$AU" "0" "echo 'APT::Periodic::Unattended-Upgrade \"0\";' > /etc/apt/apt.conf.d/99-golive-no-auto"
-    else done_item "7.2" "停用自動更新" PASS "unattended-upgrade=${AU:-未設}" "0" ""; fi
+        done_item "1.15" "停用自動更新" FAIL "unattended-upgrade=$AU" "0" "echo 'APT::Periodic::Unattended-Upgrade \"0\";' > /etc/apt/apt.conf.d/99-golive-no-auto"
+    else done_item "1.15" "停用自動更新" PASS "unattended-upgrade=${AU:-未設}" "0" ""; fi
 else
     rpt_cmd "systemctl is-enabled dnf-automatic.timer dnf-automatic-install.timer"
     if svc_enabled dnf-automatic.timer || svc_enabled dnf-automatic-install.timer; then
-        done_item "7.2" "停用自動更新" FAIL "dnf-automatic 啟用" "停用" "systemctl disable --now dnf-automatic.timer dnf-automatic-install.timer"
-    else done_item "7.2" "停用自動更新" PASS "未啟用" "停用" ""; fi
+        done_item "1.15" "停用自動更新" FAIL "dnf-automatic 啟用" "停用" "systemctl disable --now dnf-automatic.timer dnf-automatic-install.timer"
+    else done_item "1.15" "停用自動更新" PASS "未啟用" "停用" ""; fi
 fi
 
-rpt_item "7.3" "Satellite 註冊（SOP STEP 21）"
+rpt_item "1.16" "註冊（有版權）"
 if [[ $OS_FAMILY == rhel ]] && command -v subscription-manager >/dev/null; then
-    rpt_cmd "subscription-manager identity; subscription-manager release --show; dnf repolist"
+    rpt_cmd "subscription-manager identity" "subscription-manager release --show" "dnf repolist"
     if subscription-manager identity >/dev/null 2>&1; then
-        done_item "7.3" "Satellite 註冊" PASS "已註冊" "已註冊" ""
-    else done_item "7.3" "Satellite 註冊" FAIL "未註冊" "已註冊" "# 照 SOP STEP 21 執行 register_satellite.sh"; fi
+        done_item "1.16" "註冊（Satellite）" PASS "已註冊" "已註冊" ""
+    else done_item "1.16" "註冊（Satellite）" FAIL "未註冊" "已註冊" "# 照 SOP STEP 21 執行 register_satellite.sh"; fi
 elif [[ $OS_FAMILY == rhel ]]; then
-    done_item "7.3" "Satellite 註冊" INFO "無 subscription-manager（非 RHEL？）" "RHEL 才需要" ""
+    done_item "1.16" "註冊（Satellite）" INFO "無 subscription-manager（非 RHEL？）" "RHEL 才需要" ""
 else
-    done_item "7.3" "Satellite 註冊" NA "Debian 系不適用" "N/A" ""
+    done_item "1.16" "註冊（Satellite）" NA "Debian 系不需註冊" "N/A" ""
 fi
 
-rpt_item "7.4" "MAIL 轉送主機"; rpt_cmd "postconf relayhost 2>/dev/null; systemctl is-active postfix"
-if command -v postconf >/dev/null; then
-    RH=$(postconf -h relayhost 2>/dev/null); RHH=${RH#[}; RHH=${RHH%%]*}; RHH=${RHH%%:*}
-    if [[ $RHH == "$SMTP_SERVER" ]]; then done_item "7.4" "MAIL 轉送主機" PASS "relayhost=$RH" "$SMTP_SERVER" ""
-    else done_item "7.4" "MAIL 轉送主機" WARN "relayhost=${RH:-未設}" "$SMTP_SERVER" ""; fi
-else done_item "7.4" "MAIL 轉送主機" INFO "未裝 postfix（不寄信可忽略）" "$SMTP_SERVER" ""; fi
-
-# ============================================================
-# 類別8 稽核紀錄（SOP STEP 19、20；Word 稽核原則）
-# ============================================================
-}
-chk_8() {
-cat_header "類別8 稽核紀錄"
-
-rpt_item "8.1" "auditd"; rpt_cmd "systemctl is-active auditd; auditctl -l 2>/dev/null | head -20"
-if svc_active auditd; then
-    NR=$(auditctl -l 2>/dev/null | grep -vc '^No rules')
-    if [[ $NR -gt 0 ]]; then done_item "8.1" "auditd" PASS "執行中, $NR 條規則" "執行中+規則" ""
-    else done_item "8.1" "auditd" WARN "執行中, 0 條規則" "執行中+規則" ""; fi
-else done_item "8.1" "auditd" FAIL "未執行" "執行中" "$PKG_INSTALL $( [[ $OS_FAMILY == deb ]] && echo auditd || echo audit ) && systemctl enable --now auditd"; fi
-
-rpt_item "8.2" "bash 歷史帶時間（STEP 20）"; rpt_cmd "grep -E 'HIST(SIZE|FILESIZE|TIMEFORMAT)' $BASHRC /etc/profile /etc/profile.d/*.sh"
-HTF=$(grep -lE '^\s*(export\s+)?HISTTIMEFORMAT=' "$BASHRC" /etc/profile /etc/profile.d/*.sh 2>/dev/null | head -1)
-if [[ -n $HTF ]]; then
-    done_item "8.2" "bash 歷史帶時間" PASS "$HTF 已設 HISTTIMEFORMAT" "已設" ""
-else done_item "8.2" "bash 歷史帶時間" FAIL "未設" "HISTTIMEFORMAT='%F %T '" "printf '%s\n' 'HISTSIZE=5000' 'HISTFILESIZE=5000' \"HISTTIMEFORMAT='%F %T '\" >> $BASHRC"; fi
-
-rpt_item "8.3" "ArcSight syslog 轉送"; rpt_cmd "conf_lines /etc/rsyslog.conf /etc/rsyslog.d/*.conf | grep -E '@'"
-# 舊語法 *.* @ip:514 與新語法 action(type="omfwd" target="ip") 都認；目標取出後精確比對
-FWD=$(conf_lines /etc/rsyslog.conf /etc/rsyslog.d/*.conf | grep -Eo '@@?[0-9.]+(:[0-9]+)?|target="[0-9.]+"' \
-      | sed -E 's/^@@?//; s/:[0-9]+$//; s/^target="//; s/"$//' | sort -u | xargs)
-ALL_ARC=$(for e in "${SITE_DNS_SETS[@]}"; do cut -d'|' -f4 <<<"$e"; done | xargs)
-HIT=""; for a in $ALL_ARC; do [[ " $FWD " == *" $a "* ]] && HIT+="$a "; done
-RSY=1; svc_active rsyslog || { RSY=0; FWD+=" （rsyslog 未執行）"; }
-if [[ -n $SITE_ARC && " $HIT " == *" $SITE_ARC "* && $RSY == 0 ]]; then done_item "8.3" "ArcSight（${SITE_NAME}）" FAIL "$FWD" "rsyslog 執行中" "systemctl enable --now rsyslog"
-elif [[ -n $SITE_ARC && " $HIT " == *" $SITE_ARC "* ]]; then done_item "8.3" "ArcSight（${SITE_NAME}）" PASS "$FWD" "*.* @$SITE_ARC:514" ""
-elif [[ -n $SITE_ARC ]]; then done_item "8.3" "ArcSight（${SITE_NAME}）" FAIL "${FWD:-無轉送}" "*.* @$SITE_ARC:514" "echo '*.* @$SITE_ARC:514' >> /etc/rsyslog.conf && systemctl restart rsyslog"
-elif [[ -n $HIT ]]; then done_item "8.3" "ArcSight（機房未知）" WARN "轉送到 $HIT" "依機房擇一" ""
-else done_item "8.3" "ArcSight（機房未知）" FAIL "${FWD:-無轉送}" "$ALL_ARC 擇一" "# 依機房在 /etc/rsyslog.conf 加 *.* @<ArcSight>:514"; fi
-
-# ============================================================
-# 類別9 防毒／EDR（Word 趨勢防毒、EDR）
-# ============================================================
-}
-chk_9() {
-cat_header "類別9 防毒與 EDR"
-
-# 公司 Linux 版 ApexOne 實際程序名未查證（2026-12-02）：先認 AV_PROC_REGEX，認不到只給 WARN，不判 FAIL
-rpt_item "9.1" "趨勢防毒（ApexOne）"; rpt_cmd "systemctl is-active ds_agent; ls -d /opt/ds_agent /opt/TrendMicro 2>/dev/null; ps -eo comm,args | grep -Ei ${AV_PROC_REGEX@Q}'|trend' | grep -v grep"
-AVP=$(ps -eo args= 2>/dev/null | grep -Ei "$AV_PROC_REGEX" | awk '{n=$1; sub(".*/","",n); if(n!="grep") print n}' | sort -u | xargs)
-if svc_active ds_agent || [[ -n $AVP ]]; then done_item "9.1" "趨勢防毒" PASS "執行中：${AVP:-ds_agent}" "執行中" ""
-elif [[ -d /opt/ds_agent || -d /opt/TrendMicro ]]; then done_item "9.1" "趨勢防毒" WARN "有安裝目錄，但沒認出執行中的程序" "執行中" "# 用 ps -ef | grep -i trend 確認程序名，必要時調 golive_site.conf 的 AV_PROC_REGEX"
-else done_item "9.1" "趨勢防毒" WARN "沒認出防毒程序（程序名待確認）" "執行中" "# 安裝檔：$AV_INSTALL_HINT"; fi
-
-rpt_item "9.2" "EDR"; rpt_cmd "ps -eo comm 2>/dev/null | grep -Ei 'edr|xdr|tmxbc|falcon|cbagent|sentinel|cyber' | sort -u"
-EDR=$(ps -eo comm 2>/dev/null | grep -Ei 'edr|xdr|tmxbc|falcon|cbagent|sentinel|cyber' | sort -u | xargs)
-if [[ -n $EDR ]]; then done_item "9.2" "EDR 端點防護" PASS "$EDR" "執行中" ""
-else done_item "9.2" "EDR 端點防護" WARN "沒認出 EDR 程序" "執行中" ""; fi
-
-# ============================================================
-# 類別10 強化檢核 FCB（SOP STEP 22）— 密碼/鎖定等以 FCB 為準
-# ============================================================
-}
-chk_10() {
-cat_header "類別10 強化檢核 FCB"
-
-rpt_item "10.1" "FCB 排程"; rpt_cmd "crontab -l 2>/dev/null | grep -i fcb; grep -il fcb /etc/crontab /etc/cron.d/* 2>/dev/null"
-if [[ $OS_FAMILY == deb ]] && ! ls /opt/fcb >/dev/null 2>&1; then
-    done_item "10.1" "FCB 排程" NA "Debian 系無 FCB 腳本（fcbrhel 僅 RHEL）" "N/A" ""
-elif { crontab -l 2>/dev/null; cat /etc/crontab /etc/cron.d/* 2>/dev/null; } | grep -Ev '^\s*#' | grep -qi fcb; then
-    done_item "10.1" "FCB 排程" PASS "crontab 有 FCB" "有排程" ""
+# ---- 以下為補充（檢查表沒列、SOP 有要求）----
+rpt_item "1.17" "系統帳號（補充，SOP STEP 15）"; rpt_cmd "id ${SYS_ACCOUNT@Q}" "getent group ${SYS_ACCOUNT@Q}" "chage -l ${SYS_ACCOUNT@Q}"
+if ! id "$SYS_ACCOUNT" >/dev/null 2>&1; then
+    done_item "1.17" "$SYS_ACCOUNT 帳號（補充）" FAIL "不存在" "uid/gid $SYS_UID" "groupadd -g $SYS_GID $SYS_ACCOUNT && useradd -u $SYS_UID -g $SYS_ACCOUNT $SYS_ACCOUNT  # 密碼人工設"
 else
-    done_item "10.1" "FCB 排程" FAIL "crontab 無 FCB" "有排程" "# 照 SOP STEP 22：解 /tmp/fcb.tgz 到 /opt 並加 crontab"
-fi
-
-rpt_item "10.2" "FCB 最新報告 Non-Compliant"
-FCB_LATEST=$(ls -t $FCB_REPORT_GLOB 2>/dev/null | head -1)
-if [[ -z $FCB_LATEST ]]; then
-    if [[ $OS_FAMILY == deb ]]; then done_item "10.2" "FCB 報告" WARN "Debian 系無 FCB 報告，強化項（密碼/鎖定/稽核）請人工確認" "人工確認" ""
-    else done_item "10.2" "FCB 報告" FAIL "找不到 FCB 報告" "有報告且 0 筆 Non" "sh /opt/fcb/fcbrhel.sh"; fi
-else
-    AGE=$(( ( $(date +%s) - $(stat -c %Y "$FCB_LATEST") ) / 86400 ))
-        # 【未查證】FCB 報告格式：排除「Non-Compliant: 數字」這類摘要行，只數單項列
-    NON=$(grep 'Non-Compliant' "$FCB_LATEST" 2>/dev/null | grep -Evc 'Non-Compliant\s*[:=]\s*[0-9]+\s*$'); NON=${NON:-0}
-    echo "# 報告：$FCB_LATEST（$AGE 天前）" >> "$RPT"; grep 'Non-Compliant' "$FCB_LATEST" >> "$RPT" 2>/dev/null
-    if [[ $NON -gt 0 ]]; then
-        done_item "10.2" "FCB 報告" FAIL "Non=$NON 筆（報告 $AGE 天前）" "Non=0" "# 見 $FCB_LATEST 的 Non-Compliant 項，照 SOP「修復強化」處理"
-    elif [[ $AGE -gt $FCB_MAX_AGE_DAYS ]]; then
-        done_item "10.2" "FCB 報告" WARN "報告 $AGE 天前, Non=0" "$FCB_MAX_AGE_DAYS 天內" "sh /opt/fcb/fcbrhel.sh  # 重跑取得新報告"
+    U=$(id -u "$SYS_ACCOUNT"); G=$(id -g "$SYS_ACCOUNT")
+    MAXD=$(chage -l "$SYS_ACCOUNT" 2>/dev/null | awk -F: '/Maximum|最長/{gsub(/ /,"",$2);print $2}')
+    if [[ $U == "$SYS_UID" && $G == "$SYS_GID" ]]; then
+        done_item "1.17" "$SYS_ACCOUNT 帳號（補充）" PASS "uid=$U gid=$G maxdays=${MAXD:-?}" "uid/gid $SYS_UID" ""
     else
-        done_item "10.2" "FCB 報告" PASS "$AGE 天前, Non=0" "Non=0" ""
+        done_item "1.17" "$SYS_ACCOUNT 帳號（補充）" FAIL "uid=$U gid=$G" "uid/gid $SYS_UID" "# UID/GID 不符，人工處理（會影響檔案擁有者）"
     fi
 fi
 
-# ============================================================
-# 類別11 弱點修補（Word）
-# ============================================================
-}
-chk_11() {
-cat_header "類別11 弱點修補"
+rpt_item "1.18" "SUID shell（補充，SOP STEP 16）"; rpt_cmd "ls -l ${SUID_SHELL@Q}"
+if [[ -u $SUID_SHELL ]]; then done_item "1.18" "SUID shell（補充）" PASS "$SUID_SHELL 有 SUID" "依 SOP STEP 16" ""
+elif [[ -e $SUID_SHELL ]]; then done_item "1.18" "SUID shell（補充）" INFO "$SUID_SHELL 存在但無 SUID" "依 SOP" ""
+else done_item "1.18" "SUID shell（補充）" INFO "$SUID_SHELL 不存在" "依 SOP" ""; fi
 
-rpt_item "11.1" "OpenSSH 弱加密"; rpt_cmd "sshd -T 2>/dev/null | grep -E '^(ciphers|macs|kexalgorithms) '"
+rpt_item "1.19" "管理主機 SSH 金鑰（補充）"; rpt_cmd "awk '{print \$1, \$NF}' /root/.ssh/authorized_keys"
+KEYRE='(^|[ ,"])(ssh-(rsa|ed25519|dss)|ecdsa-sha2-[a-z0-9-]+|sk-[a-z0-9@.-]+) AAAA'   # 含 from=/command= 前綴
+NK=$(grep -Ev '^\s*#' /root/.ssh/authorized_keys 2>/dev/null | grep -Eo "(ssh-|ecdsa-|sk-)[^ ]+ AAAA[^ ]+" | sort -u | wc -l); NK=${NK:-0}   # 同一把重複貼只算一次
+CMT=$(grep -Ev '^\s*#' /root/.ssh/authorized_keys 2>/dev/null | grep -E "$KEYRE" | awk '{print $NF}' | xargs)
+if [[ $NK -ge $SSH_KEY_MIN ]]; then done_item "1.19" "管理主機 SSH 金鑰（補充）" PASS "$NK 把: $CMT" ">= $SSH_KEY_MIN 把" ""
+else done_item "1.19" "管理主機 SSH 金鑰（補充）" FAIL "$NK 把: ${CMT:-無}" ">= $SSH_KEY_MIN 把" "# 從 $MGMT_HOSTS 各執行 ssh-copy-id root@<本機>"; fi
+
+rpt_item "1.20" "其他必裝套件（補充，SOP STEP 08、23）"; MISS=""
+for p in $PKGS; do [[ $p == telnet || $p == ftp ]] && continue; pkg_ok "$p" || MISS+="$p "; done
+echo "（檢查套件：$PKGS）" >> "$RPT"; echo "缺：${MISS:-無}" >> "$RPT"
+if [[ -z $MISS ]]; then done_item "1.20" "其他必裝套件（補充）" PASS "全部已裝" "全部已裝" ""
+else done_item "1.20" "其他必裝套件（補充）" FAIL "缺 $MISS" "全部已裝" "$PKG_INSTALL $MISS"; fi
+
+rpt_item "1.21" "MAIL 轉送主機（補充）"; rpt_cmd "postconf relayhost" "systemctl is-active postfix"
+if command -v postconf >/dev/null; then
+    RH=$(postconf -h relayhost 2>/dev/null); RHH=${RH#[}; RHH=${RHH%%]*}; RHH=${RHH%%:*}
+    if [[ $RHH == "$SMTP_SERVER" ]]; then done_item "1.21" "MAIL 轉送主機（補充）" PASS "relayhost=$RH" "$SMTP_SERVER" ""
+    else done_item "1.21" "MAIL 轉送主機（補充）" WARN "relayhost=${RH:-未設}" "$SMTP_SERVER" ""; fi
+else done_item "1.21" "MAIL 轉送主機（補充）" INFO "未裝 postfix（不寄信可忽略）" "$SMTP_SERVER" ""; fi
+
+rpt_item "1.22" "EDR（補充）"; rpt_cmd "ps -eo comm | grep -Ei 'edr|xdr|tmxbc|falcon|cbagent|sentinel|cyber' | sort -u"
+EDR=$(ps -eo comm 2>/dev/null | grep -Ei 'edr|xdr|tmxbc|falcon|cbagent|sentinel|cyber' | sort -u | xargs)
+if [[ -n $EDR ]]; then done_item "1.22" "EDR（補充）" PASS "$EDR" "執行中" ""
+else done_item "1.22" "EDR（補充）" WARN "沒認出 EDR 程序" "執行中" ""; fi
+}
+
+# ============================================================
+# 2 基本設定（Policy）
+# ============================================================
+chk_2() {
+cat_header "2 基本設定（Policy）"
+
+rpt_item "2.1" "密碼原則／帳戶鎖定原則"
+rpt_cmd "grep -E '^PASS_(MAX_DAYS|MIN_DAYS|MIN_LEN|WARN_AGE)' /etc/login.defs" "conf_lines /etc/security/pwquality.conf" "conf_lines /etc/security/faillock.conf"
+PMAX=$(awk '$1=="PASS_MAX_DAYS"{print $2}' /etc/login.defs 2>/dev/null)
+PLEN=$(conf_lines /etc/security/pwquality.conf | awk -F'=' '$1~/minlen/{gsub(/ /,"",$2);print $2}' | tail -1)
+FDENY=$(conf_lines /etc/security/faillock.conf | awk -F'=' '$1~/deny/{gsub(/ /,"",$2);print $2}' | tail -1)
+done_item "2.1" "密碼原則／帳戶鎖定" INFO "密碼最長 ${PMAX:-未設} 天、最短長度 ${PLEN:-未設}、錯 ${FDENY:-未設} 次鎖定" "以 FCB 報告為準（見 2.8）" ""
+
+rpt_item "2.2" "稽核原則"; rpt_cmd "systemctl is-active auditd" "auditctl -l | head -20"
+if svc_active auditd; then
+    NR=$(auditctl -l 2>/dev/null | grep -vc '^No rules')
+    if [[ $NR -gt 0 ]]; then done_item "2.2" "auditd" PASS "執行中, $NR 條規則" "執行中+規則" ""
+    else done_item "2.2" "auditd" WARN "執行中, 0 條規則" "執行中+規則" ""; fi
+else done_item "2.2" "auditd" FAIL "未執行" "執行中" "$PKG_INSTALL $( [[ $OS_FAMILY == deb ]] && echo auditd || echo audit ) && systemctl enable --now auditd"; fi
+rpt_cmd "grep -E 'HIST(SIZE|FILESIZE|TIMEFORMAT)' $BASHRC /etc/profile /etc/profile.d/*.sh"
+HTF=$(grep -lE '^\s*(export\s+)?HISTTIMEFORMAT=' "$BASHRC" /etc/profile /etc/profile.d/*.sh 2>/dev/null | head -1)
+if [[ -n $HTF ]]; then done_item "2.2" "指令歷史帶時間（SOP STEP 20）" PASS "$HTF 已設 HISTTIMEFORMAT" "已設" ""
+else done_item "2.2" "指令歷史帶時間（SOP STEP 20）" FAIL "未設" "HISTTIMEFORMAT='%F %T '" "printf '%s\n' 'HISTSIZE=5000' 'HISTFILESIZE=5000' \"HISTTIMEFORMAT='%F %T '\" >> $BASHRC"; fi
+
+na_item "2.3" "進階安全性 Windows 防火牆" "Windows 項目"
+na_item "2.4" "Windows update 設定／最新更新" "Windows 項目"
+na_item "2.5" "Windows Time 服務" "Windows 項目"
+
+CHRONY_ALL="$CHRONY_CONF /etc/chrony.d/*.conf /etc/chrony/conf.d/*.conf /etc/chrony/sources.d/*.sources"
+rpt_item "2.6" "校時設定（啟動 NTP）"
+rpt_cmd "systemctl is-active $CHRONY_SVC" "conf_lines $CHRONY_ALL | grep -E '^(server|pool|maxdistance)'" "chronyc sources" "timedatectl"
+if ! svc_active "$CHRONY_SVC"; then
+    done_item "2.6" "chrony 校時" FAIL "$CHRONY_SVC 未執行" "執行中，指向 $NTP_SERVER" "systemctl enable --now $CHRONY_SVC"
+elif conf_lines $CHRONY_ALL | awk -v s="$NTP_SERVER" '($1=="server"||$1=="pool") && $2==s{f=1} END{exit !f}'; then
+    done_item "2.6" "chrony 校時" PASS "指向 $NTP_SERVER" "$NTP_SERVER" ""
+else
+    done_item "2.6" "chrony 校時" FAIL "未指向 $NTP_SERVER" "$NTP_SERVER" "# 照 SOP STEP 10 在 $CHRONY_CONF 加 pool $NTP_SERVER iburst 後重啟"
+fi
+TZ_NOW=$(timedatectl show -p Timezone --value 2>/dev/null)
+if [[ $TZ_NOW == "$TIMEZONE" ]]; then done_item "2.6" "時區" PASS "$TZ_NOW" "$TIMEZONE" ""
+else done_item "2.6" "時區" FAIL "${TZ_NOW:-未知}" "$TIMEZONE" "timedatectl set-timezone $TIMEZONE"; fi
+MD=$(conf_lines $CHRONY_ALL | awk '$1=="maxdistance"{print $2}' | tail -1)
+if [[ -n $MD ]] && awk -v a="$MD" -v b="$CHRONY_MAXDIST" 'BEGIN{exit !(a+0==b+0)}'; then
+    done_item "2.6" "chrony maxdistance" PASS "maxdistance $MD" "$CHRONY_MAXDIST" ""
+else
+    done_item "2.6" "chrony maxdistance" WARN "${MD:+maxdistance }${MD:-未設}" "$CHRONY_MAXDIST" "echo 'maxdistance $CHRONY_MAXDIST' >> $CHRONY_CONF && systemctl restart $CHRONY_SVC"
+fi
+
+# ---- 補充：強化檢核 FCB（SOP STEP 22），密碼／鎖定／稽核以它為準 ----
+rpt_item "2.7" "FCB 排程（補充，SOP STEP 22）"; rpt_cmd "crontab -l | grep -i fcb" "grep -il fcb /etc/crontab /etc/cron.d/*"
+if [[ $OS_FAMILY == deb ]] && ! ls /opt/fcb >/dev/null 2>&1; then
+    done_item "2.7" "FCB 排程（補充）" NA "Debian 系無 FCB 腳本（fcbrhel 僅 RHEL）" "N/A" ""
+elif { crontab -l 2>/dev/null; cat /etc/crontab /etc/cron.d/* 2>/dev/null; } | grep -Ev '^\s*#' | grep -qi fcb; then
+    done_item "2.7" "FCB 排程（補充）" PASS "crontab 有 FCB" "有排程" ""
+else
+    done_item "2.7" "FCB 排程（補充）" FAIL "crontab 無 FCB" "有排程" "# 照 SOP STEP 22：解 /tmp/fcb.tgz 到 /opt 並加 crontab"
+fi
+
+rpt_item "2.8" "FCB 最新報告 Non-Compliant（補充）"
+FCB_LATEST=$(ls -t $FCB_REPORT_GLOB 2>/dev/null | head -1)
+if [[ -z $FCB_LATEST ]]; then
+    echo "（找不到 FCB 報告：$FCB_REPORT_GLOB）" >> "$RPT"
+    if [[ $OS_FAMILY == deb ]]; then done_item "2.8" "FCB 報告（補充）" WARN "Debian 系無 FCB 報告，2.1 密碼/鎖定請人工確認" "人工確認" ""
+    else done_item "2.8" "FCB 報告（補充）" FAIL "找不到 FCB 報告" "有報告且 0 筆 Non" "sh /opt/fcb/fcbrhel.sh"; fi
+else
+    AGE=$(( ( $(date +%s) - $(stat -c %Y "$FCB_LATEST") ) / 86400 ))
+    # 【未查證】FCB 報告格式：排除「Non-Compliant: 數字」這類摘要行，只數單項列
+    NON=$(grep 'Non-Compliant' "$FCB_LATEST" 2>/dev/null | grep -Evc 'Non-Compliant\s*[:=]\s*[0-9]+\s*$'); NON=${NON:-0}
+    rpt_cmd "grep Non-Compliant ${FCB_LATEST@Q}"
+    echo "（報告：$FCB_LATEST，$AGE 天前）" >> "$RPT"
+    if [[ $NON -gt 0 ]]; then
+        done_item "2.8" "FCB 報告（補充）" FAIL "Non=$NON 筆（報告 $AGE 天前）" "Non=0" "# 見 $FCB_LATEST 的 Non-Compliant 項，照 SOP「修復強化」處理"
+    elif [[ $AGE -gt $FCB_MAX_AGE_DAYS ]]; then
+        done_item "2.8" "FCB 報告（補充）" WARN "報告 $AGE 天前, Non=0" "$FCB_MAX_AGE_DAYS 天內" "sh /opt/fcb/fcbrhel.sh  # 重跑取得新報告"
+    else
+        done_item "2.8" "FCB 報告（補充）" PASS "$AGE 天前, Non=0" "Non=0" ""
+    fi
+fi
+}
+
+# ============================================================
+# 3 弱點修補
+# ============================================================
+chk_3() {
+cat_header "3 弱點修補"
+
+rpt_item "3.1" "OpenSSH 停用弱加密"; rpt_cmd "sshd -T | grep -E '^(ciphers|macs|kexalgorithms) '"
 if command -v sshd >/dev/null; then
     SSHT=$(sshd -T 2>&1); SSHRC=$?
     WEAK=$(grep -E '^(ciphers|macs|kexalgorithms) ' <<<"$SSHT" | cut -d' ' -f2 | tr ',' '\n' \
         | grep -Ei '3des|arcfour|rc4|blowfish|cast128|-cbc|hmac-md5|diffie-hellman-group1-|group-exchange-sha1' | sort -u | xargs)
     if [[ $SSHRC -ne 0 ]] || ! grep -q '^ciphers ' <<<"$SSHT"; then
-        done_item "11.1" "OpenSSH 弱加密停用" WARN "sshd -T 失敗，無法判定：$(head -1 <<<"$SSHT")" "sshd -T 正常" "sshd -t  # 先修 sshd_config 語法"
-    elif [[ -z $WEAK ]]; then done_item "11.1" "OpenSSH 弱加密停用" PASS "無弱演算法" "無 DES/RC4/CBC/MD5" ""
-    else done_item "11.1" "OpenSSH 弱加密停用" FAIL "$WEAK" "無 DES/RC4/CBC/MD5" "# sshd_config 明列 Ciphers/MACs/KexAlgorithms 去掉上列，sshd -t 後 reload"; fi
-else done_item "11.1" "OpenSSH 弱加密停用" NA "未裝 sshd" "-" ""; fi
+        done_item "3.1" "OpenSSH 弱加密停用" WARN "sshd -T 失敗，無法判定：$(head -1 <<<"$SSHT")" "sshd -T 正常" "sshd -t  # 先修 sshd_config 語法"
+    elif [[ -z $WEAK ]]; then done_item "3.1" "OpenSSH 弱加密停用" PASS "無弱演算法" "無 DES/RC4/CBC/MD5" ""
+    else done_item "3.1" "OpenSSH 弱加密停用" FAIL "$WEAK" "無 DES/RC4/CBC/MD5" "# sshd_config 明列 Ciphers/MACs/KexAlgorithms 去掉上列，sshd -t 後 reload"; fi
+else done_item "3.1" "OpenSSH 弱加密停用" NA "未裝 sshd" "-" ""; fi
 
-rpt_item "11.2" "Remote Telnet 停用"; rpt_cmd "ss -tlnp | grep -E ':23\b'; systemctl is-active telnet.socket"
-if listening 23 || svc_active telnet.socket; then
-    done_item "11.2" "Remote Telnet 停用" FAIL "port 23 開著" "停用" "systemctl disable --now telnet.socket"
-else done_item "11.2" "Remote Telnet 停用" PASS "port 23 未開" "停用" ""; fi
-
-rpt_item "11.3" "FTP 服務 DH 長度"; rpt_cmd "systemctl is-active vsftpd proftpd"
+rpt_item "3.2" "FTP（DH 2048 位元以上）"; rpt_cmd "systemctl is-active vsftpd proftpd" "ss -tln | grep -E ':21\b'"
 if svc_active vsftpd || svc_active proftpd || listening 21; then
-    done_item "11.3" "FTP DH >= 2048" WARN "有 FTP 服務，憑證/DH 需人工看" ">=2048" ""
-else done_item "11.3" "FTP DH >= 2048" PASS "無 FTP 服務" "無服務或>=2048" ""; fi
+    done_item "3.2" "FTP DH >= 2048" WARN "有 FTP 服務，憑證/DH 需人工看" ">=2048" ""
+else done_item "3.2" "FTP DH >= 2048" PASS "無 FTP 服務" "無服務或>=2048" ""; fi
 
-rpt_item "11.4" "TLS 1.0/1.1 停用"; OLD=""; TESTED=""
+rpt_item "3.3" "TLS（停用 1.0/1.1）"; OLD=""; TESTED=""
 if command -v openssl >/dev/null; then
     for p in $TLS_PORTS; do
         # 連實際監聽位址（0.0.0.0/:: 才用 127.0.0.1）
@@ -569,29 +528,94 @@ if command -v openssl >/dev/null; then
         [[ $LA == *:* ]] && LA="[$LA]"
         TESTED+="$p "
         for v in tls1 tls1_1; do
-            echo "# openssl s_client -connect $LA:$p -$v" >> "$RPT"
+            echo "openssl s_client -connect $LA:$p -$v" >> "$RPT"
             timeout 5 openssl s_client -connect "$LA:$p" -"$v" -cipher 'DEFAULT@SECLEVEL=0' </dev/null >>"$RPT" 2>&1 && OLD+="$p/$v "
         done
     done
 fi
+[[ -z $TESTED ]] && echo "（$TLS_PORTS 沒有服務監聽，未測）" >> "$RPT"
 CP=$(update-crypto-policies --show 2>/dev/null)
-if ! command -v openssl >/dev/null; then done_item "11.4" "TLS1.0/1.1 停用" NA "未裝 openssl，無法測" "TLS1.2+" ""
-elif [[ -z $TESTED ]]; then done_item "11.4" "TLS1.0/1.1 停用" NA "${TLS_PORTS} 沒有服務監聽" "TLS1.2+" ""
-elif [[ -n $OLD ]]; then done_item "11.4" "TLS1.0/1.1 停用" FAIL "$OLD" "TLS1.2+" "# 調整該服務 ssl_protocols / SSLProtocol"
-elif [[ -n $CP && $CP != LEGACY ]]; then done_item "11.4" "TLS1.0/1.1 停用" WARN "port $TESTED 本機測不到舊版，但本機 crypto-policy=$CP 可能擋住測試端，以弱掃為準" "TLS1.2+" ""
-else done_item "11.4" "TLS1.0/1.1 停用" PASS "port $TESTED 無舊版" "TLS1.2+" ""; fi
+if ! command -v openssl >/dev/null; then done_item "3.3" "TLS1.0/1.1 停用" NA "未裝 openssl，無法測" "TLS1.2+" ""
+elif [[ -z $TESTED ]]; then done_item "3.3" "TLS1.0/1.1 停用" NA "${TLS_PORTS} 沒有服務監聽" "TLS1.2+" ""
+elif [[ -n $OLD ]]; then done_item "3.3" "TLS1.0/1.1 停用" FAIL "$OLD" "TLS1.2+" "# 調整該服務 ssl_protocols / SSLProtocol"
+elif [[ -n $CP && $CP != LEGACY ]]; then done_item "3.3" "TLS1.0/1.1 停用" WARN "port $TESTED 本機測不到舊版，但本機 crypto-policy=$CP 可能擋住測試端，以弱掃為準" "TLS1.2+" ""
+else done_item "3.3" "TLS1.0/1.1 停用" PASS "port $TESTED 無舊版" "TLS1.2+" ""; fi
+
+rpt_item "3.4" "#Public（SNMP 停用 public）"; rpt_cmd "conf_lines $SNMP_CONF | grep -Ei 'public|notConfigUser'"
+if conf_lines "$SNMP_CONF" | grep -Eqi '\bpublic\b|com2sec\s+notConfigUser'; then
+    done_item "3.4" "SNMP public 停用" FAIL "仍有 public/notConfigUser" "無" "sed -i 's/^com2sec notConfigUser/#com2sec notConfigUser/' $SNMP_CONF  # public 行人工註解"
+else done_item "3.4" "SNMP public 停用" PASS "無 public" "無" ""; fi
+
+rpt_item "3.5" "Remote Telnet 停用"; rpt_cmd "ss -tlnp | grep -E ':23\b'" "systemctl is-active telnet.socket"
+if listening 23 || svc_active telnet.socket; then
+    done_item "3.5" "Remote Telnet 停用" FAIL "port 23 開著" "停用" "systemctl disable --now telnet.socket"
+else done_item "3.5" "Remote Telnet 停用" PASS "port 23 未開" "停用" ""; fi
+
+na_item "3.6" "Print spooler 服務停用" "Windows 項目"
+}
 
 # ============================================================
-# 類別12 人工確認（腳本碰不到）
+# 4 WhatsUP（在 WhatsUp 主控台做，腳本碰不到）
 # ============================================================
-}
-chk_12() {
-cat_header "類別12 人工確認"
-done_item "12.1" "WhatsUp 新增裝置/PING/CPU" INFO "請到 WhatsUp 確認" "人工" ""
-done_item "12.2" "ArcSight 主機表註記" INFO "請到 ArcSight 確認（syslog 轉送見 8.3）" "人工" ""
-done_item "12.3" "伺服器資料表填寫" INFO "請人工確認" "人工" ""
+chk_4() {
+cat_header "4 WhatsUP"
+manual_item "4.1" "新增裝置（顯示名稱：IP+用途）" "請到 WhatsUp 確認"
+manual_item "4.2" "PING(Default)＋動作政策" "請到 WhatsUp 確認"
+manual_item "4.3" "CPU／Memory 效能圖是否顯示" "請到 WhatsUp 確認"
+manual_item "4.4" "校時服務狀態／動作政策(不需)" "請到 WhatsUp 確認"
+manual_item "4.5" "防毒服務狀態／動作政策(不需)" "請到 WhatsUp 確認"
 }
 
+# ============================================================
+# 5 ARCSight（交易／資料庫／重大）
+# ============================================================
+chk_5() {
+cat_header "5 ARCSight"
+na_item "5.1" "確認 .NET 4.5+ 安裝完成" "Windows 項目"
+na_item "5.2" "啟用 SMBv2／SMBv3" "Windows 項目"
+na_item "5.3" "確認服務 RPC 啟用" "Windows 項目"
+
+rpt_item "5.4" "Arcsight 設定（僅正式環境）"; rpt_cmd "conf_lines /etc/rsyslog.conf /etc/rsyslog.d/*.conf | grep -E '@|omfwd'" "systemctl is-active rsyslog"
+# 舊語法 *.* @ip:514 與新語法 action(type="omfwd" target="ip") 都認；目標取出後精確比對
+FWD=$(conf_lines /etc/rsyslog.conf /etc/rsyslog.d/*.conf | grep -Eo '@@?[0-9.]+(:[0-9]+)?|target="[0-9.]+"' \
+      | sed -E 's/^@@?//; s/:[0-9]+$//; s/^target="//; s/"$//' | sort -u | xargs)
+ALL_ARC=$(for e in "${SITE_DNS_SETS[@]}"; do cut -d'|' -f4 <<<"$e"; done | xargs)
+HIT=""; for a in $ALL_ARC; do [[ " $FWD " == *" $a "* ]] && HIT+="$a "; done
+RSY=1; svc_active rsyslog || { RSY=0; FWD+=" （rsyslog 未執行）"; }
+if [[ -n $SITE_ARC && " $HIT " == *" $SITE_ARC "* && $RSY == 0 ]]; then done_item "5.4" "syslog 轉送（${SITE_NAME}）" FAIL "$FWD" "rsyslog 執行中" "systemctl enable --now rsyslog"
+elif [[ -n $SITE_ARC && " $HIT " == *" $SITE_ARC "* ]]; then done_item "5.4" "syslog 轉送（${SITE_NAME}）" PASS "$FWD" "*.* @$SITE_ARC:514" ""
+elif [[ -n $SITE_ARC ]]; then done_item "5.4" "syslog 轉送（${SITE_NAME}）" FAIL "${FWD:-無轉送}" "*.* @$SITE_ARC:514" "echo '*.* @$SITE_ARC:514' >> /etc/rsyslog.conf && systemctl restart rsyslog"
+elif [[ -n $HIT ]]; then done_item "5.4" "syslog 轉送（機房未知）" WARN "轉送到 $HIT" "依機房擇一" ""
+else done_item "5.4" "syslog 轉送（機房未知）" FAIL "${FWD:-無轉送}" "$ALL_ARC 擇一" "# 依機房在 /etc/rsyslog.conf 加 *.* @<ArcSight>:514"; fi
+done_item "5.4" "主機表註記" INFO "請到 ArcSight 主機表確認已註記" "人工確認" ""
+
+na_item "5.5" "DMZ 主機本機帳密＋Event Log Readers" "Windows 項目"
+}
+
+# ============================================================
+# 6 防網頁／檔案竄改
+# ============================================================
+chk_6() {
+cat_header "6 防網頁／檔案竄改"
+manual_item "6.1" "防網頁／檔案竄改（DMZ 正式機）" "DMZ 正式機才需要，請人工確認"
+}
+
+# ============================================================
+# 7 其他
+# ============================================================
+chk_7() {
+cat_header "7 其他"
+manual_item "7.1" "伺服器資料表填寫（機型序號/OS/帳密建檔）" "請確認各欄位為現況"
+manual_item "7.2" "移機紀錄：原 IP" "移機才需要"
+manual_item "7.3" "其他項目註記" "有就寫在檢查表"
+
+rpt_item "7.4" "硬體資訊（CPU／記憶體／磁碟）"
+rpt_cmd "lscpu | grep -E '^(Model name|CPU\(s\)|Socket\(s\)|Thread\(s\) per core)'" "free -h" "lsblk -d -o NAME,SIZE,TYPE,MODEL" "df -hT -x tmpfs -x devtmpfs"
+CPU_N=$(nproc 2>/dev/null); CPU_M=$(lscpu 2>/dev/null | awk -F: '/^Model name/{gsub(/^ +/,"",$2);print $2;exit}')
+MEM_T=$(free -h 2>/dev/null | awk '/^Mem:/{print $2}')
+DSK=$(lsblk -dn -o NAME,SIZE,TYPE 2>/dev/null | awk '$3=="disk"{printf "%s %s、",$1,$2}' | sed 's/、$//')
+done_item "7.4" "硬體資訊" INFO "CPU ${CPU_N:-?} 核（${CPU_M:-型號不明}）／記憶體 ${MEM_T:-?}／磁碟 ${DSK:-無}" "-" ""
+}
 # ============================================================
 # 產出 Review / Fix / 壓縮
 # ============================================================
@@ -684,16 +708,16 @@ pre{background:#1e2420;color:#dfe8e2;padding:10px;border-radius:4px;overflow:aut
 </style>
 H1
     echo "<title>上線前檢查報告 $(h_esc "$HOST") $(h_esc "$DATE")</title></head><body>"
-    echo "<header><h1>伺服器上線前檢查報告</h1><div class=\"sub\">依公司「伺服器上線前檢查表」Linux 欄＋主機組新機安裝 SOP｜檢查工具 v1.3（只讀）｜項次與《伺服器上線前檢查 SOP》第六章、附錄 C 相同</div></header>"
+    echo "<header><h1>伺服器上線前檢查報告</h1><div class=\"sub\">依公司「伺服器上線前檢查表」Linux 欄＋主機組新機安裝 SOP｜檢查工具 v1.4（只讀）｜項次與公司檢查表相同（1 基本設定…7 其他；Linux 欄 N/A 的列照樣佔號；「補充」為檢查表外的 SOP 項目）</div></header>"
     echo '<nav><button data-p="p1" class="on">1 結論</button><button data-p="p2">2 勾選表</button><button data-p="p3">3 修正建議</button><button data-p="p4">4 指令紀錄</button></nav><main>'
     echo '<section id="p1" class="panel on"><div class="info">'
     echo "<div><b>主機名</b>$(h_esc "$HOST")</div><div><b>IP</b>$(h_esc "${ip_now:--}")</div><div><b>機房</b>$(h_esc "${SITE_NAME:-未知（新網段請問網路組）}")</div>"
     echo "<div><b>OS</b>$(h_esc "$OS_NAME")</div><div><b>檢查時間</b>$(date '+%F %T')</div><div><b>執行帳號</b>$(h_esc "${SUDO_USER:-root}")</div></div>"
     echo '<div id="verdict"></div><div class="cards" id="cards"></div>'
     echo '<h3>要處理的項目（FAIL／WARN）　<a href="#" id="seeall" style="font-size:14px;font-weight:normal">看全部檢查項目 →</a></h3><ol class="list" id="todo"></ol>'
-    echo '<p class="note">修正方法見 SOP 第六章同項次；修完重跑一次，全部 PASS 或 N/A 後將本報告附於上線申請單送簽。INFO 為僅收集或需人工確認之項目。</p>'
+    echo '<p class="note">修正方法見「修正建議」分頁與 SOP；修完重跑一次，全部 PASS 或 N/A 後將本報告附於上線申請單送簽。INFO 為僅收集或需人工確認之項目。</p>'
     echo '<div class="sign"><div>檢查人：</div><div>日期：</div><div>主管簽核：</div><div>日期：</div></div></section>'
-    echo '<section id="p2" class="panel"><div class="filters" id="flt"></div><table id="tb"><thead><tr><th data-k="n">#</th><th data-k="id">項次</th><th data-k="cat">類別</th><th data-k="desc">檢查項目</th><th data-k="st">結果</th><th data-k="val">現行值</th><th data-k="exp">合格標準</th></tr></thead><tbody></tbody></table><p class="note">點欄位標題排序（再點反向）；點任一列展開該項的檢查指令與輸出。# 為固定編號，排序後不變。</p></section>'
+    echo '<section id="p2" class="panel"><div class="filters" id="flt"></div><table id="tb"><thead><tr><th data-k="n">#</th><th data-k="id">項次</th><th data-k="cat">檢查表區</th><th data-k="desc">檢查項目</th><th data-k="st">結果</th><th data-k="val">現行值</th><th data-k="exp">合格標準</th></tr></thead><tbody></tbody></table><p class="note">點欄位標題排序（再點反向）；點任一列展開該項的檢查指令與輸出。# 為固定編號，排序後不變。</p></section>'
     echo '<section id="p3" class="panel"><div id="fixes"></div><p class="note">以下僅為建議，腳本不會自動修改。逐條確認不影響 AP、先備份設定檔再執行。</p></section>'
     echo '<section id="p4" class="panel"><p class="note">檢查時實際執行的指令與輸出（SNMP community 已遮罩）。</p><pre id="rawshow"></pre></section></main>'
     echo '<ol id="cats">'
@@ -711,7 +735,7 @@ cat <<'H2'
 var $=function(s,r){return (r||document).querySelector(s)},$$=function(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s))};
 var cats=$$('#cats li').map(function(l){return l.textContent});
 var raw=$('#raw').textContent, out={}, cur=null;
-raw.split('\n').forEach(function(L){var m=L.match(/^--- \[(.+?)\] .* ---$/);if(m){cur=m[1];out[cur]=out[cur]||'';return}
+raw.split('\n').forEach(function(L){var m=L.match(/^##(\d+\.\d+) /);if(m){cur=m[1];out[cur]=out[cur]||'';return}
  if(/^={10,}/.test(L)){cur=null;return} if(cur!==null)out[cur]+=L+'\n'});
 var D=$$('#data tr').map(function(tr,i){var c=$$('td',tr).map(function(td){return td.textContent});
  var maj=parseInt(c[0],10);var st=c[2]==='PASS'||c[2]==='FAIL'||c[2]==='WARN'||c[2]==='INFO'?c[2]:'NA';
@@ -726,7 +750,7 @@ $$('.card').forEach(function(c){c.onclick=function(){show('p2');setF(c.dataset.s
 var todo=D.filter(function(r){return r.st==='FAIL'||r.st==='WARN'});
 $('#todo').innerHTML=todo.length?todo.map(function(r){return '<li data-n="'+r.n+'"><span class="st '+r.st+'">'+r.st+'</span> 第 '+r.n+' 項｜'+esc(r.id+' '+r.desc)+'：'+esc(r.val)+' → '+esc(r.exp)+'</li>'}).join(''):'<li>沒有</li>';
 $$('#todo li[data-n]').forEach(function(li){li.onclick=function(){show('p2');setF('ALL');open(+li.dataset.n)}});
-$('#fixes').innerHTML=todo.length?todo.map(function(r){return '<h4><span class="st '+r.st+'">'+r.st+'</span> 第 '+r.n+' 項｜'+esc(r.id+' '+r.desc)+'</h4><div>現行：'+esc(r.val)+'　→　應為：'+esc(r.exp)+'</div>'+(r.fix?'<div class="fix">'+esc(r.fix)+'</div>':'<div class="note">（無自動建議，請依 SOP 第六章 '+esc(r.id)+' 處理）</div>')}).join(''):'<p>沒有需要修正的項目。</p>';
+$('#fixes').innerHTML=todo.length?todo.map(function(r){return '<h4><span class="st '+r.st+'">'+r.st+'</span> 第 '+r.n+' 項｜'+esc(r.id+' '+r.desc)+'</h4><div>現行：'+esc(r.val)+'　→　應為：'+esc(r.exp)+'</div>'+(r.fix?'<div class="fix">'+esc(r.fix)+'</div>':'<div class="note">（無自動建議，請依 SOP 處理）</div>')}).join(''):'<p>沒有需要修正的項目。</p>';
 $('#rawshow').textContent=raw;
 $('#seeall').onclick=function(e){e.preventDefault();show('p2');setF('ALL')};
 var F='ALL',sk='n',sd=1,opened={};
@@ -736,7 +760,7 @@ function setF(f){F=f;$$('#flt button').forEach(function(b){b.classList.toggle('o
 function key(r,k){if(k==='n')return r.n;if(k==='id'||k==='cat'){var p=(k==='id'?r.id:r.cat).split(/[. ]/);return parseInt(p[0],10)*1000+(parseInt(p[1],10)||0)}
  if(k==='st')return ['FAIL','WARN','INFO','NA','PASS'].indexOf(r.st);return (r[k]||'').toLowerCase()}
 function draw(){var rows=D.filter(function(r){return F==='ALL'||r.st===F}).sort(function(a,b){var x=key(a,sk),y=key(b,sk);return (x<y?-1:x>y?1:a.n-b.n)*sd});
- var h='',lastCat=null;rows.forEach(function(r){if(sk==='n'&&sd===1&&F==='ALL'&&r.cat!==lastCat){h+='<tr class="cat"><td colspan="7">類別 '+esc(r.cat)+'</td></tr>';lastCat=r.cat}
+ var h='',lastCat=null;rows.forEach(function(r){if(sk==='n'&&sd===1&&F==='ALL'&&r.cat!==lastCat){h+='<tr class="cat"><td colspan="7">'+esc(r.cat)+'</td></tr>';lastCat=r.cat}
   h+='<tr class="row" data-n="'+r.n+'"><td>'+r.n+'</td><td>'+esc(r.id)+'</td><td>'+esc(r.cat)+'</td><td>'+esc(r.desc)+'</td><td><span class="st '+r.st+'">'+(r.st==='NA'?'N/A':r.st)+'</span></td><td>'+esc(r.val)+'</td><td>'+esc(r.exp)+'</td></tr>';
   if(opened[r.n])h+='<tr class="det"><td></td><td colspan="6"><b>檢查指令與輸出</b><pre>'+esc(r.out||'（本項無指令輸出）')+'</pre>'+(r.fix?'<b>修正建議</b><div class="fix">'+esc(r.fix)+'</div>':'')+'</td></tr>'});
  $('#tb tbody').innerHTML=h||'<tr><td colspan="7">沒有符合的項目</td></tr>';
@@ -756,14 +780,11 @@ H2
 # ============================================================
 # 執行選取項目（每次執行一個新資料夾，結果互不覆蓋）
 # ============================================================
-MENU_KEYS=(A B C D E F G H I J K L)
-MENU_NAME=("主機識別（主機名/IP/DNS）" "校時（chrony/時區）" "SNMP（community/public）" \
-           "防火牆與 SELinux" "帳號與權限（系統帳號/root/AP）" "管理主機 SSH 金鑰" \
-           "套件、自動更新、Satellite、MAIL" "稽核紀錄（auditd/history）" "防毒與 EDR" \
-           "強化檢核 FCB 報告" "弱點修補（SSH/Telnet/FTP/TLS）" "人工確認清單")
+MENU_KEYS=(1 2 3 4 5 6 7)
+MENU_NAME=("基本設定" "基本設定（Policy）" "弱點修補" "WhatsUP" "ARCSight" "防網頁／檔案竄改" "其他")
 declare -a SEL
 
-run_selected() {   # $1 = 以空白分隔的類別編號，例 "1 3 10"
+run_selected() {   # $1 = 以空白分隔的區編號，例 "1 3 7"
     R_ID=(); R_DESC=(); R_ST=(); R_VAL=(); R_EXP=(); R_FIX=()
     CNT_PASS=0; CNT_FAIL=0; CNT_WARN=0; CNT_INFO=0; CNT_NA=0
     OUT_DIR=$(mktemp -d "/tmp/golive_${HOST}_$(date +%Y%m%d_%H%M%S)_XXXX") || { echo "無法建立輸出資料夾"; return 1; }
@@ -772,10 +793,10 @@ run_selected() {   # $1 = 以空白分隔的類別編號，例 "1 3 10"
     REV="$OUT_DIR/GoLive_Review_${HOST}_${DATE}.txt"
     FIX="$OUT_DIR/GoLive_Fix_${HOST}_${DATE}.sh"
     HTML="$OUT_DIR/GoLive_Report_${HOST}_${DATE}.html"
-    { echo "伺服器上線前檢查 v1.3 — ${HOST} — $(date '+%F %T')"; echo "OS: ${OS_NAME} (family=${OS_FAMILY})"
+    { echo "伺服器上線前檢查 v1.4 — ${HOST} — $(date '+%F %T')"; echo "OS: ${OS_NAME} (family=${OS_FAMILY})"
       echo "執行項目：$1"; } > "$RPT"
     resolve_site
-    echo -e "\n${C_B}伺服器上線前檢查 v1.3（只讀）${C_0}  ${HOST}  ${OS_NAME}  [${OS_FAMILY}]"
+    echo -e "\n${C_B}伺服器上線前檢查 v1.4（只讀）${C_0}  ${HOST}  ${OS_NAME}  [${OS_FAMILY}]"
     if [[ $HAS_SYSTEMD == 0 ]]; then
         rpt_item "0.1" "systemd"
         done_item "0.1" "systemd 環境" WARN "沒有 systemd，服務類判定（防火牆/自動更新/各服務）不可靠" "systemd" ""
@@ -784,19 +805,19 @@ run_selected() {   # $1 = 以空白分隔的類別編號，例 "1 3 10"
     write_outputs
 }
 
-letters_to_nums() {  # "ACJ" → "1 3 10"
-    local s="${1^^}" out="" i
+letters_to_nums() {  # "137" → "1 3 7"
+    local s="$1" out="" i
     for i in "${!MENU_KEYS[@]}"; do [[ $s == *"${MENU_KEYS[$i]}"* ]] && out+="$((i+1)) "; done
     echo "$out"
 }
 
 # ============================================================
-# 選單（類似 AIX smit：A-L 直接勾、↑↓ 移動、空白勾選、Enter 執行、F3/q 離開）
+# 選單（類似 AIX smit：1-7 直接勾、↑↓ 移動、空白勾選、Enter 執行、F3/q 離開）
 # ============================================================
 draw_menu() {
     local i mark ptr
     printf '\033[H\033[2J'
-    echo -e "${C_B} 伺服器上線前檢查 v1.3${C_0}   主機 ${HOST}   ${OS_NAME} [${OS_FAMILY}]"
+    echo -e "${C_B} 伺服器上線前檢查 v1.4${C_0}   主機 ${HOST}   ${OS_NAME} [${OS_FAMILY}]"
     echo " ──────────────────────────────────────────────"
     for i in "${!MENU_KEYS[@]}"; do
         [[ ${SEL[$i]} == 1 ]] && mark="${C_G}[x]${C_0}" || mark="[ ]"
@@ -804,7 +825,7 @@ draw_menu() {
         echo -e " $ptr $mark ${C_B}${MENU_KEYS[$i]}${C_0}  ${MENU_NAME[$i]}"
     done
     echo " ──────────────────────────────────────────────"
-    echo -e " ${C_C}A-L${C_0} 勾選/取消  ${C_C}↑↓${C_0} 移動  ${C_C}空白${C_0} 勾選  ${C_C}*${C_0} 全選/全不選"
+    echo -e " ${C_C}1-7${C_0} 勾選/取消  ${C_C}↑↓${C_0} 移動  ${C_C}空白${C_0} 勾選  ${C_C}*${C_0} 全選/全不選"
     echo -e " ${C_C}Enter${C_0} 執行已勾選  ${C_C}R${C_0} 全部執行  ${C_C}F3 / q${C_0} 離開"
     [[ -n $MSG ]] && echo -e "\n ${C_Y}${MSG}${C_0}"
 }
@@ -844,9 +865,9 @@ menu_loop() {
             F3|q|Q) printf '\033[H\033[2J'; echo "離開。"; return ;;
             r|R)   picks=$(seq -s' ' 1 ${#MENU_KEYS[@]}) ;;
             ENTER) picks=""; for i in "${!SEL[@]}"; do [[ ${SEL[$i]} == 1 ]] && picks+="$((i+1)) "; done
-                   [[ -z $picks ]] && MSG="還沒勾任何項目（按 A-L 或空白鍵勾選）" ;;
-            [a-lA-L]) for i in "${!MENU_KEYS[@]}"; do
-                          [[ ${MENU_KEYS[$i]} == "${k^^}" ]] && { SEL[$i]=$(( 1 - ${SEL[$i]} )); CUR=$i; }
+                   [[ -z $picks ]] && MSG="還沒勾任何項目（按 1-7 或空白鍵勾選）" ;;
+            [1-7]) for i in "${!MENU_KEYS[@]}"; do
+                          [[ ${MENU_KEYS[$i]} == "$k" ]] && { SEL[$i]=$(( 1 - ${SEL[$i]} )); CUR=$i; }
                       done ;;
         esac
         if [[ -n $picks ]]; then
@@ -865,11 +886,11 @@ menu_loop() {
 case "$1" in
     -a|--all) run_selected "$(seq -s' ' 1 ${#MENU_KEYS[@]})" ;;
     -c)       P=$(letters_to_nums "$2")
-              if [[ -z $P ]]; then echo "用法：$0 -c ACJ（字母 A-L）"; exit 1; fi
+              if [[ -z $P ]]; then echo "用法：$0 -c 137（數字 1-7）"; exit 1; fi
               run_selected "$P" ;;
     -h|--help) echo "用法：$0          進選單"
                echo "      $0 -a       全部執行"
-               echo "      $0 -c ACJ   只跑 A、C、J 項"
+               echo "      $0 -c 137   只跑 1、3、7 區"
                for i in "${!MENU_KEYS[@]}"; do echo "        ${MENU_KEYS[$i]}  ${MENU_NAME[$i]}"; done ;;
     "")       if [[ -t 0 ]]; then menu_loop; else run_selected "$(seq -s' ' 1 ${#MENU_KEYS[@]})"; fi ;;
     *)        echo "未知參數 $1，用 -h 看用法"; exit 1 ;;
