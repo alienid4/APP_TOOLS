@@ -1,14 +1,15 @@
 #!/bin/bash
 # =============================================================================
-# LINUX_init_menu_v1.4.sh  2026-12-03
+# LINUX_init_menu_v1.4.1.sh  2026-12-03
 # 新機初始化選單（一問一答）：
 #   1) 設定 IP（nmcli）   2) 設定 hostname   3) 建 VG / LV（呼叫 LINUX_init_vgcreate_v*.sh）
 #   4) 上線前檢查（golive_check_linux_v*.sh） 5) 看目前狀態   6) 設定（臨時安裝帳號、指令紀錄、syslog 轉送 ArcSight、安裝防毒、安裝 EDR）
 #   A) 全部（自動設定→檢查→報告）  0) 離開
 # 每一步都有預設值；變更前先列出要執行的指令，輸入 y 才做；紀錄寫 /var/log/LINUX_init_menu.log
-# 用法：sudo bash LINUX_init_menu_v1.4.sh
+# 用法：sudo bash LINUX_init_menu_v1.4.1.sh
 # 注意：改 IP 會讓用舊 IP 連進來的 SSH 斷線，建議在 vCenter 主控台（Web Console）做。
 # 只支援 NetworkManager 管理的一般乙太網卡（VM 單一 vmxnet3；VLAN 在 vSphere 埠群組做）。
+# v1.4.1 2026-12-03：安裝防毒的 rpm -K 分兩段：檔案檢查碼（--nosignature）不對才拒裝；本機沒原廠金鑰（NOKEY）只提醒、照樣問 y/N（095T 實測誤擋）
 # v1.4 2026-12-03：臨時帳號拿掉「移除／刪除」，改「重新開放」（到期自己鎖；AP 再申請：新密碼、首登改、解鎖、shell 還原、重設到期、單號必填、重寫 sudoers）；
 #                  6) 加 syslog 轉送 ArcSight（golive_check --install-arcsight）、安裝防毒（Agent-PGPCore-*.rpm）、安裝 EDR（golive_check --install-edr）；
 #                  設定子選單做完提示改「按 Enter 回設定選單」
@@ -597,10 +598,17 @@ av_install() {
     safe_root_file "$R" || { err "$R 不是 root 擁有、是連結、或別人可寫，為安全不裝：chown root:root '$R'; chmod 600 '$R'"; return 1; }
     local nm; nm=$(rpm -qp --qf '%{NAME} %{VERSION}-%{RELEASE}.%{ARCH}' "$R" 2>/dev/null) || { err "$R 不是有效的 rpm"; return 1; }
     [[ $nm == "ds_agent "* ]] || { err "$R 的套件名是「${nm%% *}」，不是 ds_agent，不裝"; return 1; }
-    local sig; sig=$(LC_ALL=C rpm -K "$R" 2>&1)
-    if grep -qiE 'NOT OK|BAD' <<<"$sig"; then err "rpm -K 檢查不過（檔案損毀或被改過），不裝：$sig"; return 1; fi
-    grep -qiE 'NOKEY|signatures? (OK|ok)' <<<"$sig" || say "  rpm -K：$sig"
-    grep -qi NOKEY <<<"$sig" && warn "rpm -K：檔案完整，但本機沒有原廠簽章金鑰（NOKEY），請確認安裝檔來自官方"
+    # 先只驗檔案內容檢查碼（不看簽章）：不對＝檔案損毀或被改過，不裝
+    local dg sig; dg=$(LC_ALL=C rpm -K --nosignature "$R" 2>&1)
+    if (( $? != 0 )) || grep -qiE 'NOT OK|BAD' <<<"$dg" || ! grep -q ' OK' <<<"$dg"; then
+        err "rpm 檢查碼不對（檔案損毀或被改過），不裝：$dg"; return 1; fi
+    # 再看原廠簽章：本機沒金鑰（NOKEY）只提醒、照樣讓人決定；有金鑰但簽章不符（BAD）＝被改過，不裝
+    sig=$(LC_ALL=C rpm -Kv "$R" 2>&1)
+    if grep -qi NOKEY <<<"$sig"; then
+        warn "檔案完整，但本機沒有原廠簽章金鑰，請確認安裝檔來自官方（$(grep -i -m1 NOKEY <<<"$sig" | sed 's/^ *//')）"
+    elif grep -qiE 'NOT OK|BAD' <<<"$sig"; then
+        err "rpm 原廠簽章不符（檔案被改過或不是原廠簽的），不裝：$sig"; return 1
+    fi
     local pm=dnf; command -v dnf >/dev/null || pm=yum
     echo; echo -e "${C_B}== 確認：將執行下列指令 ==${C_0}"
     echo "  $pm -y install $R    ← ${nm#ds_agent }"
