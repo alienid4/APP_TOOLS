@@ -1,6 +1,6 @@
 #!/bin/bash
 # ============================================================
-# 伺服器上線前檢查 v1.6.10（測試版）
+# 伺服器上線前檢查 v1.6.11（測試版）
 #   v1.1 2026-12-02：內部值移到 golive_site.conf、加 chrony maxdistance、防毒認不到改 WARN
 #   v1.2 2026-12-02：依 Antigravity 檢核修 SELinux/TLS/FCB/sshd 誤判、/tmp 與 conf 權限、community 遮罩、選單 F3
 #   v1.3 2026-12-02：加 HTML 報告
@@ -15,6 +15,10 @@
 #   v1.6.10 2026-12-03：1.12 防毒改判 rpm -q ds_agent（095T 實查 Trend Micro Deep Security）＋服務執行中，有裝沒跑／沒裝＝FAIL、只認到他牌程序＝WARN；新增 1.23 臨時安裝帳號 appinstall（只查不改）：逾期沒移除（沒鎖或權限還在）、帳號刪了 sudoers.d 權限檔還在＝FAIL，正式機到期 >7 天或沒設＝FAIL、≤7 天＝WARN
 #                      1.22 EDR：EDR_BIN 在＋程序 EDR_PROC 在跑＝PASS（舊 EDR 套件 EDR_OLD_PKG 還在＝WARN）；公開版沒有預設值，要在 golive_site.conf 填，沒填＝WARN；沒裝＋同目錄有合一支安裝檔 edr_install.sh（內部產生，含金鑰不進 git）
 #                      → 互動執行時問要不要順便裝（預設不裝），依機房（golive_site.conf EDR_SITE_CODE）／正式測試選群組，裝完重跑檢查；-F -y、-s、--sitecheck-json、沒終端機不問
+#   v1.6.11 2026-12-03：5.4 syslog 轉送 ArcSight：依本機 IP→機房→SITE_DNS_SETS 第 4 欄；同機房那行生效＋rsyslog 執行中＝PASS、轉到別的機房或同時開兩個以上＝WARN、
+#                      沒設：正式機 FAIL／測試機 WARN（測試機也檢查，不再 N/A）；--install-arcsight（-F 白名單、選單）＝備份後只去掉範本註解行「#*.* @<本機房IP>:<埠>」的 #，
+#                      沒有那行才在檔尾加，埠預設 15000（golive_site.conf ARCSIGHT_PORT），rsyslogd -N1 驗過才重啟，失敗還原；--install-edr（選單用）；
+#                      1.23 臨時帳號改「到期自己鎖、AP 再申請就重新開放」：帳號已過期（PAM 擋登入與 sudo）＝已關閉＝PASS（sudoers.d 檔保留供重新開放，列 INFO）；標題版號改用同一個變數
 #   v1.6.8 2026-12-03：①1.2 測試網段主機名要以 T 結尾（SITE_MAP 選填第三欄 正式/測試）②-r 需求單軟體清單（HTML 第 8 頁，缺＝不可上線）
 #                      ③Site Check 主機概況（HTML 第 7 頁：硬體/系統、磁碟儲存、網路防火牆、軟體服務、排程、帳號 sudo；只資訊＋黃燈注意，不影響上線裁定）
 #                      ⑤工單號（-t，正式報告）／測試備註（-m，測試報告：檔名帶 _TEST、報告大字標非正式）；結尾產 SHA256SUMS 並印出要貼進工單的雜湊值
@@ -30,7 +34,7 @@
 #   依據 2：主機組「[SOP]新機安裝步驟」（2026-04-21 版 STEP 01~23）
 #   強化項目（密碼/鎖定）以 FCB 強化檢核報告為準（2.1 只收集，判定看 2.8）
 # 適用：RHEL/Rocky/Alma 8/9（SOP 主流程）、Debian 10~12 / Ubuntu 20.04+
-# 性質：**只讀**。不改任何設定；Fix 檔只產生、不執行。（例外：2.2 會送一行測試訊息到 syslog local6，確認指令紀錄有在寫；-F／--install-cmdlog 才會改設定）
+# 性質：**只讀**。不改任何設定；Fix 檔只產生、不執行。（例外：2.2 會送一行測試訊息到 syslog local6，確認指令紀錄有在寫；-F／--install-cmdlog／--install-arcsight／--install-edr 才會改設定）
 #
 # 產出（OUT_DIR）：
 #   1. GoLive_Report_<host>_<date>.txt — 逐項指令＋輸出（給主管/稽核）
@@ -39,17 +43,19 @@
 #   4. GoLive_Report_<host>_<date>.html — 同上內容的網頁版（版面比照 SOP 附錄 C 勾選表，可排序、點開看指令輸出）
 #   5. GoLive_<host>_<date>.tar.gz
 #
-# 用法：sudo bash golive_check_linux_v1.6.10.sh        進選單（1-7 勾選、↑↓ 移動、Enter 執行、R 全部、F3/q 離開）
-#       sudo bash golive_check_linux_v1.6.10.sh -a     全部執行
-#       sudo bash golive_check_linux_v1.6.10.sh -c 13  只跑 1、3 區
-#       sudo bash golive_check_linux_v1.6.10.sh -a -r 需求單.txt   加檢查需求單指定的軟體
-#       sudo bash golive_check_linux_v1.6.10.sh -a -t CHG123456   正式報告（帶工單號）；測試用 -m "備註"
-#       sudo bash golive_check_linux_v1.6.10.sh -s     只跑主機概況（Site Check），產 HTML＋JSON
-#       sudo bash golive_check_linux_v1.6.10.sh --sitecheck-json   只把主機概況 JSON 印到 stdout（其他訊息走 stderr）
-#       sudo bash golive_check_linux_v1.6.10.sh --install-cmdlog   只安裝「每個人的指令紀錄」（2.2，先備份）
+# 用法：sudo bash golive_check_linux_v1.6.11.sh        進選單（1-7 勾選、↑↓ 移動、Enter 執行、R 全部、F3/q 離開）
+#       sudo bash golive_check_linux_v1.6.11.sh -a     全部執行
+#       sudo bash golive_check_linux_v1.6.11.sh -c 13  只跑 1、3 區
+#       sudo bash golive_check_linux_v1.6.11.sh -a -r 需求單.txt   加檢查需求單指定的軟體
+#       sudo bash golive_check_linux_v1.6.11.sh -a -t CHG123456   正式報告（帶工單號）；測試用 -m "備註"
+#       sudo bash golive_check_linux_v1.6.11.sh -s     只跑主機概況（Site Check），產 HTML＋JSON
+#       sudo bash golive_check_linux_v1.6.11.sh --sitecheck-json   只把主機概況 JSON 印到 stdout（其他訊息走 stderr）
+#       sudo bash golive_check_linux_v1.6.11.sh --install-cmdlog   只安裝「每個人的指令紀錄」（2.2，先備份）
+#       sudo bash golive_check_linux_v1.6.11.sh --install-arcsight [-n]   只設定 syslog 轉送本機房 ArcSight（5.4，先備份；-n 只列不改）
 # ============================================================
 
 # 不用 set -o pipefail：本腳本大量 `cmd | grep -q`，pipefail 會因 SIGPIPE 間歇誤判（v1.2 拿掉）
+GL_VER="1.6.11"                     # 版號（標題、報告都用這個）
 umask 077
 if [[ $EUID -ne 0 ]]; then echo "請用 root 執行"; exit 1; fi
 
@@ -66,7 +72,7 @@ EXPECT_DNS=""                         # 1.3  強制指定 DNS；空白＝依 gol
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SITE_CONF="$SCRIPT_DIR/golive_site.conf"   # 固定同目錄，不接受環境變數覆寫（裁判 2026-12-02）
 # v1.6.8：只跑主機概況（-s／--sitecheck-json）時設定檔可以沒有（只少了機房／網段區分）；有的話照樣驗權限
-SC_MODE=""; for _a in "$@"; do case $_a in -s|--sitecheck) SC_MODE=html;; --sitecheck-json) SC_MODE=json;; --install-cmdlog) SC_MODE=cmdlog;; esac; done
+SC_MODE=""; for _a in "$@"; do case $_a in -s|--sitecheck) SC_MODE=html;; --sitecheck-json) SC_MODE=json;; --install-cmdlog) SC_MODE=cmdlog;; --install-arcsight) SC_MODE=arcsight;; --install-edr) SC_MODE=edr;; esac; done
 if [[ $SC_MODE == json ]]; then exec 3>&1 1>&2; fi   # JSON 模式：fd3＝JSON，其他輸出全部走 stderr，避免污染 stdout
 if [[ ! -f $SITE_CONF && -n $SC_MODE ]]; then
     echo "（沒有 golive_site.conf：主機概況照跑，機房／網段區分顯示未知）"; SITE_MAP=(); SITE_DNS_SETS=(); NO_CONF=1
@@ -116,6 +122,9 @@ EDR_BIN=${EDR_BIN:-}; [[ -z $EDR_BIN || $EDR_BIN =~ ^/[A-Za-z0-9._/-]+$ ]] || ED
 EDR_OLD_PKG=${EDR_OLD_PKG:-}; [[ -z $EDR_OLD_PKG || $EDR_OLD_PKG =~ ^[A-Za-z0-9_][A-Za-z0-9_.+-]*$ ]] || EDR_OLD_PKG=""
 EDR_INSTALLER=${EDR_INSTALLER:-edr_install.sh}; [[ $EDR_INSTALLER =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || EDR_INSTALLER=edr_install.sh
 declare -p EDR_SITE_CODE >/dev/null 2>&1 || EDR_SITE_CODE=()
+# 5.4 ArcSight 埠（v1.6.11）：公司範本 rsyslog.conf 是 15000，不是 514
+ARC_PORT=${ARCSIGHT_PORT:-15000}
+[[ $ARC_PORT =~ ^[1-9][0-9]{0,4}$ ]] && (( ARC_PORT <= 65535 )) || { MISS_CONF+="ARCSIGHT_PORT(要 1～65535) "; ARC_PORT=15000; }
 PROD_T_WARN_REGEX=${PROD_T_WARN_REGEX:-'[0-9][Tt]$'}   # 1.2 正式網段主機名符合這個就提醒（可能放錯網段）；golive_site.conf 可改
 if [[ -n $MISS_CONF ]]; then
     if [[ -n $SC_MODE ]]; then echo "（設定檔還沒填完：$MISS_CONF；主機概況照跑）"
@@ -353,6 +362,22 @@ edr_offer() {   # 檢查完發現 EDR 沒裝 → 有終端機、有安裝檔（�
     esac
     [[ -n $1 ]] && { echo -e "\n重新檢查，讓報告反映安裝後的狀態…"; run_selected "$1"; }
 }
+edr_menu_install() {   # --install-edr（LINUX_init_menu 6) 用）：已裝在跑就不動；安裝檔要在同目錄且權限安全；依機房帶 --site、帶 --env
+    local f=$SCRIPT_DIR/$EDR_INSTALLER bad c rc
+    if [[ -n $EDR_BIN && -n $EDR_PROC && -x $EDR_BIN ]] && pgrep -x "$EDR_PROC" >/dev/null 2>&1; then
+        echo "EDR 已安裝且在執行（$EDR_BIN、程序 $EDR_PROC），不用裝。"; return 0; fi
+    if [[ ! -e $f && ! -L $f ]]; then
+        echo "找不到 $f。"
+        echo "產生方式：在放官方安裝腳本的電腦跑 bash edr_bundle_make.sh <官方腳本資料夾>，把產出的 $EDR_INSTALLER 傳到 $SCRIPT_DIR，"
+        echo "          再 chown root:root $f; chmod 600 $f（檔案含金鑰，不可進 git）"; return 2; fi
+    bad=$(edr_installer_bad)
+    [[ -z $bad ]] || { echo "安裝檔 $f $bad，為安全不執行；請 chown root:root 並 chmod 600 後再做"; return 2; }
+    c=$(edr_site_code)
+    echo "機房：${SITE_NAME:-未知}${c:+（安裝檔代碼 $c）}；環境：$GOLIVE_ENV；${c:-機房代碼對不到，安裝檔會讓你選機房}"
+    bash "$f" ${c:+--site "$c"} --env "$GOLIVE_ENV"; rc=$?
+    case $rc in 0) echo "EDR 安裝完成";; 3) echo "沒裝（取消）";; 4) echo "EDR 在跑，但官方腳本回傳不是 0，請看上面訊息";; *) echo "EDR 沒裝成（rc=$rc），紀錄在 /var/log/edr_install.log";; esac
+    return $rc
+}
 root_cron_has() { crontab -l -u root 2>/dev/null | grep -Ev '^\s*(#|$)' | grep -qF -- "$1"; }   # root 的 crontab -l 有沒有引用某路徑
 
 # ============================================================
@@ -588,6 +613,94 @@ cmdlog_install() {
     echo "裝好了但檢查沒過：$miss（設定保留，備份在 $BK）"; return 1
 }
 
+# ============================================================
+# v1.6.11 syslog 轉送 ArcSight（5.4）：本機 IP → SITE_MAP → 機房 → SITE_DNS_SETS 第 4 欄
+#   公司範本 /etc/rsyslog.conf 已有各機房的註解行「#*.* @<ArcSight>:<埠>」→ 只去掉「本機房」那一行的 #（其他機房維持註解）；
+#   沒有那行才在檔尾加「*.* @<IP>:<埠>」。埠預設 15000（golive_site.conf ARCSIGHT_PORT）。
+#   先備份 → 改 → rsyslogd -N1 驗過才 systemctl restart rsyslog；驗不過或重啟失敗 → 還原備份並重啟。機房未知＝不改。
+#   用法：bash golive_check_linux_v*.sh --install-arcsight [-n]（-n＝只列會改什麼，不改；-F 與 LINUX_init_menu 6) 都呼叫這裡）
+#   回傳：0 完成／不用改（-n：有要改的）  1 失敗（已還原）  2 不改（機房未知、環境不符）  3（-n）不用改
+# ============================================================
+ARC_RSYS=/etc/rsyslog.conf
+arc_active() {   # 生效中（沒註解）的轉送目標，一行一筆「IP 埠」；舊語法 @/@@ 與 omfwd target= 都認（omfwd 沒寫 port 印 ?）
+    conf_lines "$ARC_RSYS" /etc/rsyslog.d/*.conf | awk '
+      { l=$0
+        if ($1 !~ /^\*\.\*/) l=""   # 舊語法只認 *.*（local6.* 這種只轉一部分，不算）
+        while (match(l, /@@?(\([^)]*\))?[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(:[0-9]+)?/)) {
+            s=substr(l, RSTART, RLENGTH); l=substr(l, RSTART+RLENGTH)
+            sub(/^@@?(\([^)]*\))?/, "", s); n=split(s, a, ":"); print a[1], (n > 1 ? a[2] : 514) }
+        if (match($0, /target="[0-9.]+"/)) { t=substr($0, RSTART+8, RLENGTH-9); p="?"
+            if (match($0, /port="[0-9]+"/)) p=substr($0, RSTART+6, RLENGTH-7)
+            print t, p } }' | sort -u
+}
+arc_put() {   # $1＝新內容：先寫到同目錄暫存檔（沿用原檔權限／擁有者），寫完整才 mv 換上去（磁碟滿不會留半個檔），再 restorecon
+    local n; n=$(mktemp "$ARC_RSYS.golive.XXXX") || return 1
+    cat "$1" > "$n" && chown --reference="$ARC_RSYS" "$n" && chmod --reference="$ARC_RSYS" "$n" && mv -f "$n" "$ARC_RSYS" || { rm -f "$n"; return 1; }
+    command -v restorecon >/dev/null && restorecon "$ARC_RSYS" 2>/dev/null; return 0
+}
+arc_restore() {   # $1＝備份資料夾：寫回原檔再重啟
+    arc_put "$1/rsyslog.conf" && echo "已還原 $ARC_RSYS（備份在 $1）" || echo "★ 還原失敗，請手動：cp $1/rsyslog.conf $ARC_RSYS"
+    systemctl reset-failed rsyslog >/dev/null 2>&1   # 剛失敗過一次，避免撞到 systemd 的啟動次數限制
+    systemctl restart rsyslog || echo "★ rsyslog 重啟失敗，請看 journalctl -u rsyslog -n 30"
+}
+arc_install() {   # $1＝-n 只列不改
+    local dry=0; [[ $1 == -n ]] && dry=1
+    local port=$ARC_PORT ipre n="" live others="" a
+    resolve_site
+    if [[ -z $SITE_ARC ]]; then
+        echo "機房未知（本機 IP 對不到 golive_site.conf 的 SITE_MAP，或該機房沒填 ArcSight）：不改。"
+        echo "請人工確認要送哪一台 ArcSight，補好 SITE_MAP 後再做。"; return 2
+    fi
+    [[ $SITE_ARC =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || { echo "ArcSight IP 格式不對：$SITE_ARC，不改"; return 2; }
+    command -v rsyslogd >/dev/null || { echo "沒有 rsyslog（RHEL 官方套件 rsyslog），請先安裝"; return 2; }
+    [[ -f $ARC_RSYS && ! -L $ARC_RSYS ]] || { echo "$ARC_RSYS 不存在或是連結，不處理"; return 2; }
+    live=$(arc_active)
+    for a in $(for e in "${SITE_DNS_SETS[@]}"; do cut -d'|' -f4 <<<"$e"; done | sort -u); do
+        [[ $a != "$SITE_ARC" ]] && awk -v ip="$a" '$1==ip{f=1} END{exit !f}' <<<"$live" && others+="$a "
+    done
+    echo "機房：$SITE_NAME（本機 $SITE_IP）→ ArcSight $SITE_ARC，埠 $port"
+    [[ -n $others ]] && echo "★ 另外還有別的機房 ArcSight 生效中：${others% }（本功能不動它，請人工確認後在那行前面加 #）"
+    if awk -v ip="$SITE_ARC" '$1==ip{f=1} END{exit !f}' <<<"$live" && ! awk -v ip="$SITE_ARC" -v p="$port" '$1==ip && ($2==p || $2=="?"){f=1} END{exit !f}' <<<"$live"; then
+        echo "轉送到 $SITE_ARC 的行已生效，但埠是 $(awk -v ip="$SITE_ARC" '$1==ip{print $2}' <<<"$live" | xargs)，不是 $port：不自動改，請確認 ArcSight 收的埠後人工修正"; return 2
+    fi
+    if awk -v ip="$SITE_ARC" '$1==ip{f=1} END{exit !f}' <<<"$live"; then
+        if svc_active rsyslog; then echo "已設定：轉送到 $SITE_ARC 的那行已生效、rsyslog 執行中，不用改。"; (( dry )) && return 3; return 0; fi
+        echo "轉送設定已生效，但 rsyslog 沒在執行 → 會執行：systemctl enable --now rsyslog"
+        (( dry )) && return 0
+        systemctl enable --now rsyslog && svc_active rsyslog && { echo "rsyslog 已啟動"; return 0; }
+        echo "rsyslog 啟動失敗：journalctl -u rsyslog -n 30"; return 1
+    fi
+    ipre=${SITE_ARC//./\.}
+    n=$(grep -nE "^[[:space:]]*#[[:space:]]*\*\.\*[[:space:]]+@@?$ipre:$port[[:space:]]*$" "$ARC_RSYS" | head -1 | cut -d: -f1)
+    if [[ -n $n ]]; then echo "會把 $ARC_RSYS 第 $n 行「$(sed -n "${n}p" "$ARC_RSYS")」前面的 # 去掉（其他機房的行維持註解）"
+    else echo "$ARC_RSYS 沒有「#*.* @$SITE_ARC:$port」這行 → 會在檔尾加：*.* @$SITE_ARC:$port"; fi
+    echo "然後：rsyslogd -N1 驗證設定 → systemctl restart rsyslog（驗不過或重啟失敗就還原備份並重啟）"
+    (( dry )) && return 0
+    rsyslogd -N1 >/dev/null 2>&1 || { echo "改之前 rsyslog 設定就驗不過（rsyslogd -N1），先不改；請先修好原本的設定"; return 1; }
+    local BK; BK=$(mktemp -d "/root/golive_backup_arcsight_$(date +%Y%m%d_%H%M%S)_XXXX") || { echo "建不了備份資料夾，什麼都沒改"; return 1; }
+    chmod 700 "$BK"; cp -a "$ARC_RSYS" "$BK/rsyslog.conf" || { echo "備份失敗（$BK），什麼都沒改"; return 1; }
+    local tmp; tmp=$(mktemp "$BK/new.XXXX") || return 1
+    if [[ -n $n ]]; then
+        awk -v n="$n" 'NR==n{sub(/^[[:space:]]*#[[:space:]]*/, "")} {print}' "$BK/rsyslog.conf" > "$tmp"
+    else
+        { cat "$BK/rsyslog.conf"; [[ -s $BK/rsyslog.conf && $(tail -c1 "$BK/rsyslog.conf" | wc -l) -eq 0 ]] && echo
+          echo "# golive_check v$GL_VER $(date +%F)：$SITE_NAME 機房 ArcSight"; echo "*.* @$SITE_ARC:$port"; } > "$tmp"
+    fi
+    arc_put "$tmp" || { echo "寫不進 $ARC_RSYS"; arc_restore "$BK"; return 1; }
+    if ! rsyslogd -N1 > "$BK/rsyslog_check.txt" 2>&1; then
+        echo "rsyslog 設定驗證失敗（見 $BK/rsyslog_check.txt），還原"; arc_restore "$BK"; return 1
+    fi
+    if ! systemctl restart rsyslog; then echo "rsyslog 重啟失敗，還原"; arc_restore "$BK"; return 1; fi
+    systemctl enable rsyslog >/dev/null 2>&1 || echo "（systemctl enable rsyslog 失敗，重開機可能不會自己起來）"
+    sleep 1
+    if svc_active rsyslog && awk -v ip="$SITE_ARC" '$1==ip{f=1} END{exit !f}' <<<"$(arc_active)"; then
+        echo "完成：$SITE_NAME → $SITE_ARC:$port 已生效、rsyslog 執行中（備份在 $BK）"
+        command -v logger >/dev/null && logger -p user.info "golive_check: ArcSight 轉送測試 $(hostname -s) → $SITE_ARC:$port" && echo "已送一筆測試訊息，可請 ArcSight 管理者確認有收到"
+        return 0
+    fi
+    echo "改完檢查沒過（rsyslog 沒在跑或設定沒生效），還原"; arc_restore "$BK"; return 1
+}
+
 # 依本機 IP 找地點（最長前綴相符）→ SITE_NAME / SITE_DNS / SITE_NTP
 ip2int() { local a b c d; IFS=. read -r a b c d <<<"$1"; echo $(( (10#$a<<24)+(10#$b<<16)+(10#$c<<8)+10#$d )); }
 site_field() {   # 機房 欄位(2=DNS 3=NTP 4=ArcSight)
@@ -792,7 +905,7 @@ if pkg_ok "$AV_PKG"; then
         else done_item "1.12" "Trend 防毒" WARN "$AVV 執行中，但沒設開機自啟（重開機後防毒不會起來）" "已安裝且執行中、開機自啟" "# 人工：確認後 systemctl enable $AV_PKG"; fi
     else done_item "1.12" "Trend 防毒" FAIL "$AVV 已安裝，但服務 $AV_PKG 沒在跑" "已安裝且執行中" "# 人工：確認不是複製範本未重新註冊、也沒有他牌防毒在跑後 systemctl enable --now $AV_PKG"; fi
 elif [[ -n $AVP ]]; then done_item "1.12" "Trend 防毒" WARN "沒裝 $AV_PKG，但認到防毒程序：$AVP（請確認是否公司核可的防毒）" "已安裝且執行中" "# 安裝檔：$AV_INSTALL_HINT"
-else done_item "1.12" "Trend 防毒" FAIL "沒裝 $AV_PKG，也沒認到其他防毒程序" "已安裝且執行中" "# 人工：安裝防毒（rpm -ivh <官方 RPM>）；安裝檔：$AV_INSTALL_HINT"; fi
+else done_item "1.12" "Trend 防毒" FAIL "沒裝 $AV_PKG，也沒認到其他防毒程序" "已安裝且執行中" "# 人工：LINUX_init_menu 6) 設定 →「安裝防毒」（Agent-PGPCore-*.rpm 放本工具同目錄或 /root）；安裝檔：$AV_INSTALL_HINT"; fi
 
 rpt_item "1.13" "實體機硬體管理 IP 設定"; rpt_cmd "systemd-detect-virt"
 VIRT=$(systemd-detect-virt 2>/dev/null)
@@ -865,12 +978,14 @@ else
 fi
 
 # 1.23 臨時安裝帳號（v1.6.10，2026-12-03 裁判附帶條件）：LINUX_init_menu 6) 建的 appinstall＋/etc/sudoers.d/90-appinstall
-#   只查不改。逾期未移除、帳號刪了權限還留著＝FAIL；正式機上還有臨時帳號：到期 >7 天或無到期＝FAIL、≤7 天＝WARN；測試機到期 >31 天或沒設＝WARN
+#   只查不改。v1.6.11（使用者 12/03「不用刪除，關閉即可，AP 申請再給它們使用」）：帳號已過期（chage -E 已過）＝已關閉＝PASS，
+#   sudoers.d 檔保留供「重新開放」（帳號過期時 pam_unix 的 account 檢查會擋 ssh／console 登入、sudo、cron；root 自己 su 進去不算提權）；
+#   帳號刪了權限還留著＝FAIL；未過期：正式機到期 >7 天或沒設＝FAIL、≤7 天＝WARN；測試機到期 >31 天或沒設＝WARN
 #   日期一律用「本機日曆日」算（shadow 第 8 欄是 1970-01-01 起的天數；直接拿 epoch/86400 在 UTC+8 的 00:00～07:59 會差一天）
 TA_NAME=${TEMP_ACCT_NAME:-appinstall}; [[ $TA_NAME =~ ^[a-z_][a-z0-9_-]*$ ]] || TA_NAME=appinstall
 TA_SUDO=${TEMP_ACCT_SUDOERS:-/etc/sudoers.d/90-appinstall}; [[ $TA_SUDO =~ ^/etc/sudoers\.d/[A-Za-z0-9_-]+$ ]] || TA_SUDO=/etc/sudoers.d/90-appinstall
 rpt_item "1.23" "臨時安裝帳號（補充）"; rpt_cmd "getent passwd $TA_NAME" "chage -l $TA_NAME" "passwd -S $TA_NAME" "ls -l $TA_SUDO" "grep 到期= $TA_SUDO" "grep -HE '^[[:space:]]*$TA_NAME[[:space:]]' /etc/sudoers /etc/sudoers.d/*"
-TA_FIX="# 人工：用 LINUX_init_menu 6) 設定 → 2 移除臨時安裝帳號（會先備份 sudoers 再鎖帳號）"
+TA_FIX="# 人工：到期會自動關閉；要提早關閉：chage -E 0 $TA_NAME。要重設期限：LINUX_init_menu 6) 設定 → 2 重新開放（正式機 7 天／測試機 1 個月）"
 TA_TODAY=$(( $(date -u -d "$(date +%F)" +%s) / 86400 ))
 TA_SEXIST=0; [[ -e $TA_SUDO || -L $TA_SUDO ]] && TA_SEXIST=1
 TA_SNOTE=""; (( TA_SEXIST )) && TA_SNOTE=$(grep -o '到期=[0-9-]*' "$TA_SUDO" 2>/dev/null | head -1)
@@ -884,7 +999,7 @@ if ! getent passwd "$TA_NAME" >/dev/null 2>&1; then
 else
     TA_SH=$(getent shadow "$TA_NAME" 2>/dev/null)
     if [[ -z $TA_SH ]]; then
-        done_item "1.23" "臨時安裝帳號（補充）" WARN "$TA_NAME 帳號存在，但讀不到本機 shadow（可能是 LDAP／AD 帳號），到期日與鎖定無法判斷，請人工確認" "臨時帳號依規定到期移除" "$TA_FIX"
+        done_item "1.23" "臨時安裝帳號（補充）" WARN "$TA_NAME 帳號存在，但讀不到本機 shadow（可能是 LDAP／AD 帳號），到期日與鎖定無法判斷，請人工確認" "臨時帳號依規定到期關閉" "$TA_FIX"
     else
     TA_EXP=$(cut -d: -f8 <<<"$TA_SH"); TA_PW=$(cut -d: -f2 <<<"$TA_SH")
     TA_LOCK=0; [[ $TA_PW == '!'* || $TA_PW == '*'* ]] && TA_LOCK=1
@@ -896,18 +1011,24 @@ else
         if (( TA_EXP == 0 )); then TA_EXPD="已停用（chage -E 0）"; TA_LEFT=-1
         else TA_EXPD=$(date -u -d "@$(( TA_EXP * 86400 ))" +%F 2>/dev/null); TA_LEFT=$(( TA_EXP - TA_TODAY )); fi
     else TA_EXPD=""; TA_LEFT=""; fi
-    TA_DESC="$TA_NAME 帳號存在；到期日：${TA_EXPD:-沒設}${TA_SNOTE:+（權限檔記 $TA_SNOTE）}；$( (( TA_LOCK )) && echo 密碼已鎖 || echo 密碼沒鎖 )${TA_PRIV:+；權限還在：$TA_PRIV}"
-    if [[ -n $TA_LEFT ]] && (( TA_LEFT <= 0 )); then
-        TA_PAST=""; (( TA_EXP > 0 )) && { (( TA_LEFT == 0 )) && TA_PAST="今天到期" || TA_PAST="已過期 $(( -TA_LEFT )) 天"; }
-        if (( ! TA_LOCK )) || [[ -n $TA_PRIV ]]; then done_item "1.23" "臨時安裝帳號（補充）" FAIL "${TA_PAST:-已停用}卻沒移除乾淨：$TA_DESC" "到期就移除（鎖帳號＋刪權限）" "$TA_FIX"
-        else done_item "1.23" "臨時安裝帳號（補充）" WARN "${TA_PAST:-已停用}，已鎖且無權限：$TA_DESC；用不到了可刪除" "到期就移除" "# 人工：確認不再需要後 userdel $TA_NAME（家目錄先封存）"; fi
+    TA_DESC="$TA_NAME 帳號存在；到期日：${TA_EXPD:-沒設}${TA_SNOTE:+（權限檔記 $TA_SNOTE）}；$( (( TA_LOCK )) && echo 密碼已鎖 || echo 密碼沒鎖 )${TA_PRIV:+；權限設定：$TA_PRIV}"
+    # 已關閉＝跟 pam_unix 同一個算法：今天（UTC 日數）≥ shadow 第 8 欄（0＝立即停用）
+    if [[ $TA_EXP =~ ^[0-9]+$ ]] && (( $(date +%s) / 86400 >= TA_EXP )); then
+        TA_PAST="已停用（chage -E 0）"; (( TA_EXP > 0 )) && { (( TA_LEFT >= 0 )) && TA_PAST="今天到期，已關閉" || TA_PAST="已過期 $(( -TA_LEFT )) 天，已關閉"; }
+        TA_UID=$(id -u "$TA_NAME" 2>/dev/null); TA_PN=0
+        for _p in /proc/[0-9]*; do [[ $(cat "$_p/loginuid" 2>/dev/null) == "$TA_UID" || $(stat -c %u "$_p" 2>/dev/null) == "$TA_UID" ]] && ((TA_PN++)); done
+        TA_NOACCT=$(grep -lE '^[[:space:]]*Defaults.*!pam_acct_mgmt' /etc/sudoers /etc/sudoers.d/* 2>/dev/null | paste -sd' ')
+        if [[ -n $TA_NOACCT ]]; then done_item "1.23" "臨時安裝帳號（補充）" FAIL "$TA_PAST，但 sudo 設定有 !pam_acct_mgmt（$TA_NOACCT）：過期帳號仍可 sudo" "過期帳號 sudo 被 PAM 擋" "# 人工：拿掉 Defaults !pam_acct_mgmt（visudo），或刪 $TA_SUDO"
+        elif (( TA_PN > 0 )); then done_item "1.23" "臨時安裝帳號（補充）" WARN "$TA_PAST，但還有 $TA_PN 個程序（到期前登入的連線、背景、或 sudo 成 root 的）：$TA_DESC" "到期後沒有殘留程序" "# 人工：ps -eo pid,user,lstart,args 確認後 loginctl terminate-user $TA_NAME 或 kill"
+        else done_item "1.23" "臨時安裝帳號（補充）" PASS "$TA_PAST：$TA_DESC" "到期自動關閉（不能登入、不能 sudo）" ""; fi
+        [[ -n $TA_PRIV ]] && done_item "1.23" "臨時安裝帳號 sudo 設定（保留）" INFO "帳號已過期，$TA_PRIV 保留供 AP 再申請時「重新開放」；帳號過期期間 sudo 會被 PAM 擋下" "帳號過期＝權限不生效" ""
     elif [[ $GOLIVE_ENV != UAT ]]; then
-        if [[ -z $TA_LEFT ]] || (( TA_LEFT > 7 )); then done_item "1.23" "臨時安裝帳號（補充）" FAIL "正式機臨時帳號最多 7 天：$TA_DESC" "正式機上線前移除，或到期 ≤7 天" "$TA_FIX"
-        else done_item "1.23" "臨時安裝帳號（補充）" WARN "正式機上還有臨時帳號（$TA_LEFT 天後到期），上線前請移除：$TA_DESC" "正式機上線前移除" "$TA_FIX"; fi
+        if [[ -z $TA_LEFT ]] || (( TA_LEFT > 7 )); then done_item "1.23" "臨時安裝帳號（補充）" FAIL "正式機臨時帳號最多 7 天：$TA_DESC" "正式機臨時帳號到期 ≤7 天" "$TA_FIX"
+        else done_item "1.23" "臨時安裝帳號（補充）" WARN "正式機上還有開放中的臨時帳號（$TA_LEFT 天後到期自動關閉）：$TA_DESC" "正式機臨時帳號到期 ≤7 天" "$TA_FIX"; fi
     else
         if [[ -z $TA_LEFT ]]; then done_item "1.23" "臨時安裝帳號（補充）" WARN "測試機臨時帳號沒設到期日：$TA_DESC" "設到期日（最多 1 個月）" "# 人工：chage -E <YYYY-MM-DD> $TA_NAME"
         elif (( TA_LEFT > 31 )); then done_item "1.23" "臨時安裝帳號（補充）" WARN "測試機臨時帳號到期日超過 1 個月（$TA_LEFT 天後）：$TA_DESC" "最多 1 個月" "# 人工：chage -E <YYYY-MM-DD> $TA_NAME"
-        else done_item "1.23" "臨時安裝帳號（補充）" INFO "測試機臨時帳號，$TA_LEFT 天後到期：$TA_DESC" "到期就移除" ""; fi
+        else done_item "1.23" "臨時安裝帳號（補充）" INFO "測試機臨時帳號，$TA_LEFT 天後到期自動關閉：$TA_DESC" "到期自動關閉" ""; fi
     fi
     fi
 fi
@@ -1180,21 +1301,36 @@ na_item "5.1" "確認 .NET 4.5+ 安裝完成" "Windows 項目"
 na_item "5.2" "啟用 SMBv2／SMBv3" "Windows 項目"
 na_item "5.3" "確認服務 RPC 啟用" "Windows 項目"
 
-if [[ $GOLIVE_ENV == UAT ]]; then env_na "5.4" "Arcsight 設定（僅正式環境）"; else
-rpt_item "5.4" "Arcsight 設定（僅正式環境）"; rpt_cmd "conf_lines /etc/rsyslog.conf /etc/rsyslog.d/*.conf | grep -E '@|omfwd'" "systemctl is-active rsyslog"
-# 舊語法 *.* @ip:514 與新語法 action(type="omfwd" target="ip") 都認；目標取出後精確比對
-FWD=$(conf_lines /etc/rsyslog.conf /etc/rsyslog.d/*.conf | grep -Eo '@@?[0-9.]+(:[0-9]+)?|target="[0-9.]+"' \
-      | sed -E 's/^@@?//; s/:[0-9]+$//; s/^target="//; s/"$//' | sort -u | xargs)
-ALL_ARC=$(for e in "${SITE_DNS_SETS[@]}"; do cut -d'|' -f4 <<<"$e"; done | xargs)
-HIT=""; for a in $ALL_ARC; do [[ " $FWD " == *" $a "* ]] && HIT+="$a "; done
-RSY=1; svc_active rsyslog || { RSY=0; FWD+=" （rsyslog 未執行）"; }
-if [[ -n $SITE_ARC && " $HIT " == *" $SITE_ARC "* && $RSY == 0 ]]; then done_item "5.4" "syslog 轉送（${SITE_NAME}）" FAIL "$FWD" "rsyslog 執行中" "systemctl enable --now rsyslog"
-elif [[ -n $SITE_ARC && " $HIT " == *" $SITE_ARC "* ]]; then done_item "5.4" "syslog 轉送（${SITE_NAME}）" PASS "$FWD" "*.* @$SITE_ARC:514" ""
-elif [[ -n $SITE_ARC ]]; then done_item "5.4" "syslog 轉送（${SITE_NAME}）" FAIL "${FWD:-無轉送}" "*.* @$SITE_ARC:514" "echo '*.* @$SITE_ARC:514' >> /etc/rsyslog.conf && systemctl restart rsyslog"
-elif [[ -n $HIT ]]; then done_item "5.4" "syslog 轉送（機房未知）" WARN "轉送到 $HIT" "依機房擇一" ""
-else done_item "5.4" "syslog 轉送（機房未知）" FAIL "${FWD:-無轉送}" "$ALL_ARC 擇一" "# 依機房在 /etc/rsyslog.conf 加 *.* @<ArcSight>:514"; fi
-done_item "5.4" "主機表註記" INFO "請到 ArcSight 主機表確認已註記" "人工確認" ""
+# v1.6.11：測試機也檢查（使用者 12/03 要 095T 也設），但測試機沒設只算 WARN、不擋上線；正式機沒設＝FAIL
+ARC_T="syslog 轉送 ArcSight"; [[ $GOLIVE_ENV == UAT ]] && ARC_T+="（測試機）"
+rpt_item "5.4" "$ARC_T"; rpt_cmd "conf_lines $ARC_RSYS /etc/rsyslog.d/*.conf | grep -E '@|omfwd'" "grep -nE '^[[:space:]]*#[[:space:]]*\*\.\*[[:space:]]+@' $ARC_RSYS" "systemctl is-active rsyslog"
+ARC_NOSET=FAIL; [[ $GOLIVE_ENV == UAT ]] && ARC_NOSET=WARN
+ARC_LIVE=$(arc_active)
+FWD=""; [[ -n $ARC_LIVE ]] && FWD=$(awk 'NF{printf "%s%s:%s", (NR>1?" ":""), $1, $2}' <<<"$ARC_LIVE")
+ALL_ARC=$(for e in "${SITE_DNS_SETS[@]}"; do cut -d'|' -f4 <<<"$e"; done | sort -u | xargs)
+HIT=""; for a in $ALL_ARC; do awk -v ip="$a" '$1==ip{f=1} END{exit !f}' <<<"$ARC_LIVE" && HIT+="$a "; done; HIT=${HIT% }
+ARC_FIX="bash '$SELF' --install-arcsight"
+ARC_EXP="*.* @${SITE_ARC:-<本機房ArcSight>}:$ARC_PORT 生效、rsyslog 執行中"
+RSY=1; svc_active rsyslog || RSY=0
+if [[ -z $SITE_ARC ]]; then
+    if [[ -n $HIT ]]; then done_item "5.4" "$ARC_T（機房未知）" WARN "轉送到 $HIT，但本機 IP 對不到機房，無法判斷對不對" "依機房擇一" "# 人工：補 golive_site.conf 的 SITE_MAP 後重跑"
+    else done_item "5.4" "$ARC_T（機房未知）" "$ARC_NOSET" "${FWD:-沒有轉送}；本機 IP 對不到機房" "$ALL_ARC 依機房擇一" "# 人工：本機 IP 對不到 golive_site.conf 的 SITE_MAP，不知道要送哪一台；補好 SITE_MAP 後用 -F 或選單設定"; fi
+else
+    ARC_OTH=$(for a in $HIT; do [[ $a != "$SITE_ARC" ]] && echo "$a"; done | xargs)
+    ARC_SP=$(awk -v ip="$SITE_ARC" '$1==ip{print $2}' <<<"$ARC_LIVE" | xargs)   # 本機房那行的埠（? ＝omfwd 沒寫在同一行）
+    ARC_EXTRA=$(awk -v l=" $ALL_ARC " 'NF && index(l, " " $1 " ")==0 {print $1}' <<<"$ARC_LIVE" | sort -u | xargs)   # 不在 ArcSight 清單的轉送目標
+    if [[ -n $HIT ]] && (( ! RSY )); then done_item "5.4" "$ARC_T（${SITE_NAME}）" "$ARC_NOSET" "$FWD（rsyslog 沒在執行，等於沒轉送）" "$ARC_EXP" "systemctl enable --now rsyslog"
+    elif [[ " $HIT " == *" $SITE_ARC "* ]]; then
+        if [[ -n $ARC_OTH ]]; then done_item "5.4" "$ARC_T（${SITE_NAME}）" WARN "同時轉送到 ${SITE_ARC} 與別的機房 $ARC_OTH（$FWD）" "只送本機房 $SITE_ARC" "# 人工：$ARC_RSYS 裡 $ARC_OTH 那行前面加 #，rsyslogd -N1 驗過後 systemctl restart rsyslog"
+        elif (( ! RSY )); then done_item "5.4" "$ARC_T（${SITE_NAME}）" "$ARC_NOSET" "$FWD（rsyslog 沒在執行）" "$ARC_EXP" "systemctl enable --now rsyslog"
+        elif [[ " $ARC_SP " != *" $ARC_PORT "* && " $ARC_SP " != *" ? "* ]]; then done_item "5.4" "$ARC_T（${SITE_NAME}）" WARN "轉送到 $SITE_ARC 的埠是 $ARC_SP，公司範本是 $ARC_PORT" "$ARC_EXP" "# 人工：確認 ArcSight 收的埠後改 $ARC_RSYS 那行（rsyslogd -N1 驗過再重啟）"
+        elif [[ " $ARC_SP " == *" ? "* ]]; then done_item "5.4" "$ARC_T（${SITE_NAME}）" WARN "轉送到 $SITE_ARC（omfwd 寫法，埠不在同一行，工具判斷不了）" "$ARC_EXP" "# 人工：確認 omfwd 的 port 是 $ARC_PORT"
+        elif [[ -n $ARC_EXTRA ]]; then done_item "5.4" "$ARC_T（${SITE_NAME}）" WARN "本機房設定正確，但另外還轉送到不在 ArcSight 清單的 $ARC_EXTRA（$FWD）" "$ARC_EXP" "# 人工：確認 $ARC_EXTRA 是公司核可的收集主機，不是就加 # 註解"
+        else done_item "5.4" "$ARC_T（${SITE_NAME}）" PASS "$FWD；rsyslog 執行中" "$ARC_EXP" ""; fi
+    elif [[ -n $ARC_OTH ]]; then done_item "5.4" "$ARC_T（${SITE_NAME}）" WARN "轉送到別的機房 $ARC_OTH，本機房 $SITE_NAME 應送 $SITE_ARC" "$ARC_EXP" "# 人工：$ARC_RSYS 裡 $ARC_OTH 那行前面加 #，再用選單 6) 設定 →「syslog 轉送 ArcSight」或 $ARC_FIX"
+    else done_item "5.4" "$ARC_T（${SITE_NAME}）" "$ARC_NOSET" "${FWD:-沒有轉送}" "$ARC_EXP" "$ARC_FIX"; fi
 fi
+[[ $GOLIVE_ENV == UAT ]] || done_item "5.4" "主機表註記" INFO "請到 ArcSight 主機表確認已註記" "人工確認" ""
 
 na_item "5.5" "DMZ 主機本機帳密＋Event Log Readers" "Windows 項目"
 }
@@ -1544,11 +1680,11 @@ ol.list li.more{list-style:none;color:#0C6B37;font-weight:bold}
 H1
     echo "<title>$( [[ -n ${SC_ONLY:-} ]] && echo 主機概況 || echo 上線前檢查報告) $(h_esc "$HOST") $(h_esc "$DATE")</title></head><body>"
     if [[ -n ${SC_ONLY:-} ]]; then
-        echo "<header><h1>伺服器主機概況</h1><div class=\"sub\">Site Check：硬體、磁碟、網路、軟體、排程、帳號（只讀收集，不判上線）｜檢查工具 v1.6.8</div></header>"; tkt_html
+        echo "<header><h1>伺服器主機概況</h1><div class=\"sub\">Site Check：硬體、磁碟、網路、軟體、排程、帳號（只讀收集，不判上線）｜檢查工具 v$GL_VER</div></header>"; tkt_html
         echo '<nav><button data-p="p7" class="on">主機概況</button></nav><main>'
         echo '<section id="p1" class="panel" data-title="1 結論"><div class="info">'
     else
-        echo "<header><h1>伺服器上線前檢查報告</h1><div class=\"sub\">依公司伺服器上線前檢查表（Linux 欄）＋新機安裝 SOP｜檢查工具 v1.6.8</div></header>"; tkt_html
+        echo "<header><h1>伺服器上線前檢查報告</h1><div class=\"sub\">依公司伺服器上線前檢查表（Linux 欄）＋新機安裝 SOP｜檢查工具 v$GL_VER</div></header>"; tkt_html
         echo "<nav><button data-p=\"p1\" class=\"on\">1 結論</button><button data-p=\"p2\">2 勾選表</button><button data-p=\"p3\">3 修正建議</button><button data-p=\"p4\">4 指令紀錄</button><button data-p=\"p5\">5 SOP STEP 01～23</button><button data-p=\"p6\">6 FCB 強化</button><button data-p=\"p7\">7 主機概況</button>$( [[ -n $REQ_FILE ]] && echo '<button data-p="p8">8 需求單軟體</button>')</nav><main>"
         echo '<section id="p1" class="panel on" data-title="1 結論"><div class="info">'
     fi
@@ -2100,7 +2236,7 @@ sc_collect() {   # 印出完整 JSON（一行）
     local t0 pip sec out
     t0=$(date +%s); SC_TOF=$(mktemp /tmp/golive_sc_XXXX); [[ -n ${SITE_NAME+x} ]] || resolve_site
     pip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src"){print $(i+1);exit}}')
-    out="{\"schema_version\":$SC_SCHEMA,\"tool\":\"golive_check_linux\",\"tool_version\":\"1.6.8\",\"collected_at\":\"$(date -u +%FT%TZ)\""
+    out="{\"schema_version\":$SC_SCHEMA,\"tool\":\"golive_check_linux\",\"tool_version\":\"$GL_VER\",\"collected_at\":\"$(date -u +%FT%TZ)\""
     out+=",\"host\":{\"hostname\":$(js "$(hostname -s)"),\"fqdn\":$(jsn "$(timeout 5 hostname -f 2>/dev/null)"),\"machine_id\":$(jsn "$(cat /etc/machine-id 2>/dev/null)")"
     out+=",\"primary_ip\":$(jsn "$pip"),\"ips\":$(js "$(ip -4 -o addr 2>/dev/null | awk '$2!="lo"{split($4,a,"/");printf "%s ",a[1]}' | sed 's/ $//')")"
     out+=",\"site\":$(jsn "$SITE_NAME"),\"cidr\":$(jsn "$SITE_CIDR"),\"zone\":$(jsn "$SITE_ZONE"),\"env\":$(jsn "$GOLIVE_ENV")}"
@@ -2208,11 +2344,11 @@ run_selected() {   # $1 = 以空白分隔的區編號，例 "1 3 7"
     REV="$OUT_DIR/GoLive_Review_${HOST}_${DATE}${FTAG}.txt"
     FIX="$OUT_DIR/GoLive_Fix_${HOST}_${DATE}${FTAG}.sh"
     HTML="$OUT_DIR/GoLive_Report_${HOST}_${DATE}${FTAG}.html"
-    { echo "伺服器上線前檢查 v1.6.8 — ${HOST} — $(date '+%F %T')"; echo "OS: ${OS_NAME} (family=${OS_FAMILY})"
+    { echo "伺服器上線前檢查 v$GL_VER — ${HOST} — $(date '+%F %T')"; echo "OS: ${OS_NAME} (family=${OS_FAMILY})"
       echo "環境：$( [[ $GOLIVE_ENV == UAT ]] && echo 測試（UAT） || echo 正式（PROD） )"; ticket_text; echo "執行項目：$1"; } > "$RPT"
     if [[ -s ${FIXLOG:-} ]]; then { echo; echo "==================== 本次自動設定紀錄（以下檢查結果是設定後的）===================="; cat "$FIXLOG"; echo; } >> "$RPT"; fi
     resolve_site
-    echo -e "\n${C_B}伺服器上線前檢查 v1.6.8${C_0}  ${HOST}  ${OS_NAME}  [${OS_FAMILY}]"
+    echo -e "\n${C_B}伺服器上線前檢查 v$GL_VER${C_0}  ${HOST}  ${OS_NAME}  [${OS_FAMILY}]"
     if [[ $HAS_SYSTEMD == 0 ]]; then
         rpt_item "0.1" "systemd"
         done_item "0.1" "systemd 環境" WARN "沒有 systemd，服務類判定（防火牆/自動更新/各服務）不可靠" "systemd" ""
@@ -2229,7 +2365,7 @@ run_sitecheck() {   # -s／選單 S：只跑主機概況 → HTML＋JSON 兩份�
     chmod 700 "$OUT_DIR"; RPT="$OUT_DIR/.raw"; : > "$RPT"
     R_ID=(); S_STEP=(); F_ID=(); Q_SPEC=(); REQ_FILE=""
     resolve_site
-    echo -e "\n${C_B}主機概況（Site Check） v1.6.8${C_0}  ${HOST}  ${OS_NAME}"
+    echo -e "\n${C_B}主機概況（Site Check） v$GL_VER${C_0}  ${HOST}  ${OS_NAME}"
     SC_JSON=$(sc_collect)
     SCJ="$OUT_DIR/SiteCheck_${HOST}_${DATE}${FTAG}.json"; HTML="$OUT_DIR/SiteCheck_${HOST}_${DATE}${FTAG}.html"
     printf '%s\n' "$SC_JSON" > "$SCJ"
@@ -2307,7 +2443,7 @@ letters_to_nums() {  # "137" → "1 3 7"
 draw_menu() {
     local i mark ptr
     printf '\033[H\033[2J'
-    echo -e "${C_B} 伺服器上線前檢查 v1.6.8${C_0}   主機 ${HOST}   ${OS_NAME} [${OS_FAMILY}]"
+    echo -e "${C_B} 伺服器上線前檢查 v$GL_VER${C_0}   主機 ${HOST}   ${OS_NAME} [${OS_FAMILY}]"
     echo " ──────────────────────────────────────────────"
     for i in "${!MENU_KEYS[@]}"; do
         [[ ${SEL[$i]} == 1 ]] && mark="${C_G}[x]${C_0}" || mark="[ ]"
@@ -2379,6 +2515,10 @@ while (($#)); do case $1 in -e|--env) GOLIVE_ENV=$2; shift 2 || shift;; -r|--req
 set -- "${_A[@]}"
 GOLIVE_ENV=${GOLIVE_ENV^^}
 if [[ $1 == --install-cmdlog ]]; then cmdlog_install; exit $?; fi
+if [[ $1 == --install-arcsight ]]; then
+    case $2 in ""|-n) ;; *) echo "未知參數 $2（--install-arcsight 只接受 -n）"; exit 2;; esac
+    arc_install "$2"; exit $?
+fi
 if [[ $1 == --sitecheck-json ]]; then   # 不問環境、不產檔：JSON 走 fd3（開頭已把 stdout 導到 stderr）
     sc_collect >&3; exit 0
 fi
@@ -2390,6 +2530,7 @@ if [[ $1 != -h && $1 != --help && $1 != -s && $1 != --sitecheck ]]; then
     [[ -z $GOLIVE_ENV ]] && { GOLIVE_ENV=PROD; echo "沒指定環境，以正式機（最嚴）檢查；測試機請加 -e UAT"; }
     [[ $GOLIVE_ENV == PROD || $GOLIVE_ENV == UAT ]] || { echo "環境只能是 PROD 或 UAT（收到 $GOLIVE_ENV）"; exit 1; }
 fi
+if [[ $1 == --install-edr ]]; then resolve_site; edr_menu_install; exit $?; fi
 [[ $1 == -h || $1 == --help ]] || ticket_setup
 case "$1" in
     -a|--all) run_selected "$(seq -s' ' 1 ${#MENU_KEYS[@]})"; edr_offer "$(seq -s' ' 1 ${#MENU_KEYS[@]})" ;;
@@ -2406,10 +2547,12 @@ case "$1" in
                echo "      $0 -F [-y]  檢查→備份→自動設定→再檢查出最終報告（-y 不問）"
                echo "      $0 -s       只跑主機概況（Site Check），產 HTML＋JSON"
                echo "      $0 --install-cmdlog   只安裝「每個人的指令紀錄」（2.2：history 帶時間＋每個指令寫 $CMDLOG_FILE，先備份）"
+               echo "      $0 --install-arcsight [-n]   只設定 syslog 轉送本機房 ArcSight（5.4，先備份；-n 只列會改什麼）"
+               echo "      $0 --install-edr -e PROD|UAT   只安裝 EDR（同目錄 $EDR_INSTALLER，依機房選群組）"
                echo "      $0 --sitecheck-json   主機概況 JSON 印到 stdout（給 Ansible／WEBITv3；不需要 golive_site.conf）"
                echo "      加 -t 工單號 ＝正式報告（檔名、報告上都有工單號，結尾印雜湊值貼回工單）；沒工單＝測試報告，加 -m \"備註\"（不加會問）"
                echo "      加 -r 需求單.txt 檢查需求單指定軟體（一行一筆：套件名 [最低版本] 或 path:/絕對路徑）"
-               echo "      加 -e PROD 或 -e UAT 指定正式／測試機（不加會問）；測試機 WhatsUp、ArcSight 不需要，$SYS_ACCOUNT 可 sudo"
+               echo "      加 -e PROD 或 -e UAT 指定正式／測試機（不加會問）；測試機 WhatsUp 不需要、ArcSight 沒設只算 WARN，$SYS_ACCOUNT 可 sudo"
                for i in "${!MENU_KEYS[@]}"; do echo "        ${MENU_KEYS[$i]}  ${MENU_NAME[$i]}"; done ;;
     "")       if [[ -t 0 ]]; then menu_loop; else run_selected "$(seq -s' ' 1 ${#MENU_KEYS[@]})"; fi ;;
     *)        echo "未知參數 $1，用 -h 看用法"; exit 1 ;;
