@@ -16,16 +16,24 @@ SITE_DNS_SETS=(
     "<機房B>|<DNS1> <DNS2>|<NTP>|<ArcSight>"
 )
 
-# ---- 網段 → 機房：「CIDR|機房」，取最長相符 ------------------------------
+# ---- 網段 → 機房：「CIDR|機房[|正式或測試]」，取最長相符 -------------------
 #   來源：網段配置表 xlsx（IT戰情室_網段開通申請_全部網段.xlsx）。轉檔方式見本檔最下方。
+#   v1.6.8：第三欄選填「正式」或「測試」→ 1.2 判主機名：測試網段要以 T 結尾（否則不合格）；正式網段像測試機名稱會提醒
 SITE_MAP=(
-    "<CIDR 例 x.x.x.0/24>|<機房A>"   # <用途>
-    "<CIDR>|<機房B>"
+    "<CIDR 例 x.x.x.0/24>|<機房A>|正式"   # <用途>
+    "<CIDR>|<機房B>|測試"
 )
+# PROD_T_WARN_REGEX='[0-9][Tt]$'   # 1.2 正式網段主機名符合這個就提醒（預設：數字後面接 T 結尾，避免 MGMT 這類名稱誤報）
+
+# ---- 主機概況（Site Check，v1.6.8）常用軟體清單：「顯示名稱|套件(空白分隔)|程序 regex」，不設＝用腳本內建清單
+# SC_AGENTS=( "Nagios NRPE|nrpe|nrpe" "防毒／EDR|ds_agent|ds_agent" "備份 NetBackup|VRTSnbclt|bpcd|vnetd" )
 
 # ---- 其他內部值 ---------------------------------------------------------
 SMTP_SERVER="<填入>"          # 1.21  postfix relayhost（OneNote MAIL SERVER 頁）
 SNMP_COMMUNITY="<填入>"       # 1.10  SNMP rocommunity（SOP STEP 11）
+# CMDLOG_KEEP_DAYS="180"         # 2.2  每個人的指令紀錄 /var/log/cmdlog 本機保留天數（1～3650；預設 180【推論，待確認】；正式機另轉 ArcSight）
+# CMDLOG_FACILITY="local6"       # 2.2  指令紀錄用的 syslog facility（local0～7；local6 已被別的程式用才換）
+TEMP_ACCT_DEFAULT_PASS="<填入>"   # LINUX_init_menu 6) 臨時安裝帳號 appinstall 的預設密碼（建好會強制首登改）；留 <填入> 或刪掉＝現場自己輸入。本檔不可進 git
 # AUTO_ACCOUNTS="ansible"       # 1.6 自動化帳號（不算 AP 帳號，可有 sudo），多個用空白隔開
 # GOLIVE_ENV="PROD"            # 正式 PROD／測試 UAT；不設就每次執行時問（也可用 -e 指定）
 SYS_ACCOUNT="<填入>"           # 1.17  系統管理帳號（SOP STEP 15）
@@ -35,6 +43,15 @@ SUID_SHELL="<填入>"           # 1.18  SUID shell 路徑（SOP STEP 16）
 MGMT_HOSTS="<填入>"           # （v1.6.4 起不檢查 1.19，可留空）
 AV_PROC_REGEX="ds_agent|apexone|TmCCSF|tmsm"        # 1.12  防毒程序名（grep -E）；新主機 ps -ef 確認後再調整
 AV_INSTALL_HINT='<填入>'    # 1.12  找不到防毒時，Fix 檔提示的安裝檔位置
+AV_PKG="ds_agent"            # 1.12  防毒套件名（rpm -q）＝服務名；095T 實查 Trend Micro Deep Security（v1.6.10 起）
+# TEMP_ACCT_NAME="appinstall"                     # 1.23  臨時安裝帳號名（跟 LINUX_init_menu 6) 一致）
+# TEMP_ACCT_SUDOERS="/etc/sudoers.d/90-appinstall" # 1.23  臨時帳號的 sudoers 檔
+# ---- 1.22 EDR：公開版沒有預設值，要填 EDR_PROC 與 EDR_BIN 才會判（沒填＝WARN） --------
+# EDR_PROC="<程序名>"                     # EDR 程序名（ps／pgrep -x）
+# EDR_BIN="<程式完整路徑>"       # EDR 程式位置
+# EDR_OLD_PKG="<舊EDR套件名>"                      # 舊 EDR 套件名（選填），還裝著＝提醒
+# EDR_INSTALLER="edr_install.sh"          # 合一支安裝檔（edr_bundle_make.sh 產生，含金鑰、不進 git），放本工具同目錄
+# EDR_SITE_CODE=( "<機房A>|NH" "<機房B>|DN" "<機房C>|BQ" )   # 機房名（跟 SITE_DNS_SETS 第一欄一字不差）→ 安裝檔機房代碼（NH／DN／BQ，對應內部安裝檔）
 
 # ============================================================
 # 網段表 xlsx → SITE_MAP 轉檔方式（到公司電腦上做，結果貼回上方 SITE_MAP=( … )）

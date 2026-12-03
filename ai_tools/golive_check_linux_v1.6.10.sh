@@ -1,6 +1,6 @@
 #!/bin/bash
 # ============================================================
-# 伺服器上線前檢查 v1.6.7（測試版）
+# 伺服器上線前檢查 v1.6.10（測試版）
 #   v1.1 2026-12-02：內部值移到 golive_site.conf、加 chrony maxdistance、防毒認不到改 WARN
 #   v1.2 2026-12-02：依 Antigravity 檢核修 SELinux/TLS/FCB/sshd 誤判、/tmp 與 conf 權限、community 遮罩、選單 F3
 #   v1.3 2026-12-02：加 HTML 報告
@@ -9,6 +9,16 @@
 #   v1.6.2 2026-12-02：conf_lines 加 -h（多檔 grep 會帶檔名前綴，2.6 chrony／maxdistance、sudoers 判斷全被誤判）；chrony 修正改 sed $a（檔尾沒換行也不黏行）；2.8 加找 /tmp/FCB_*.txt、Non 改數第 2 欄、列出沒過的項次與名稱
 #   v1.6.3 2026-12-02：-F 沒有可自動設定的項目、或回答不設定時，把第一次檢查的完整結果印出來（原本只印一行摘要，使用者以為沒全部檢查）
 #   v1.6.4 2026-12-02：使用者「檢查表沒有就別加，亂加反而出事」→ 1.17 拿掉 UID/GID 比對（只留正式機不可 sudo）、1.19 管理主機金鑰整項拿掉；設定檔不再必填 SYS_UID/SYS_GID/MGMT_HOSTS；1.17 可 sudo 時列出授權來源（群組＋sudoers 檔名:設定行，文字報告另附 sudo -l）
+#   v1.6.9 2026-12-03：2.2 指令紀錄（cmdlog）：每個人的 history 帶時間＋即時寫入＋不互蓋＋readonly，每個指令「執行前」（PS0）連同本人（sudo 後仍是本人）／來源 IP／tty／session 寫 syslog local6 → /var/log/cmdlog（密碼常見寫法遮罩、長指令切段）；
+#                      2.2 改判「設定檔在＋rsyslog 規則在＋logrotate 在＋測試訊息寫得進去」；-F 自動設定（先備份）；也可單獨 --install-cmdlog；SOP STEP 20 HISTSIZE 改為 ≥5000 即可
+#                      （經 Antigravity 檢核 14 點：接受 9 點、部分接受 1 點；不接受 5 點交 Antigravity 裁判，全判維持）
+#   v1.6.10 2026-12-03：1.12 防毒改判 rpm -q ds_agent（095T 實查 Trend Micro Deep Security）＋服務執行中，有裝沒跑／沒裝＝FAIL、只認到他牌程序＝WARN；新增 1.23 臨時安裝帳號 appinstall（只查不改）：逾期沒移除（沒鎖或權限還在）、帳號刪了 sudoers.d 權限檔還在＝FAIL，正式機到期 >7 天或沒設＝FAIL、≤7 天＝WARN
+#                      1.22 EDR：EDR_BIN 在＋程序 EDR_PROC 在跑＝PASS（舊 EDR 套件 EDR_OLD_PKG 還在＝WARN）；公開版沒有預設值，要在 golive_site.conf 填，沒填＝WARN；沒裝＋同目錄有合一支安裝檔 edr_install.sh（內部產生，含金鑰不進 git）
+#                      → 互動執行時問要不要順便裝（預設不裝），依機房（golive_site.conf EDR_SITE_CODE）／正式測試選群組，裝完重跑檢查；-F -y、-s、--sitecheck-json、沒終端機不問
+#   v1.6.8 2026-12-03：①1.2 測試網段主機名要以 T 結尾（SITE_MAP 選填第三欄 正式/測試）②-r 需求單軟體清單（HTML 第 8 頁，缺＝不可上線）
+#                      ③Site Check 主機概況（HTML 第 7 頁：硬體/系統、磁碟儲存、網路防火牆、軟體服務、排程、帳號 sudo；只資訊＋黃燈注意，不影響上線裁定）
+#                      ⑤工單號（-t，正式報告）／測試備註（-m，測試報告：檔名帶 _TEST、報告大字標非正式）；結尾產 SHA256SUMS 並印出要貼進工單的雜湊值
+#                      ④同一份 JSON（schema 1）：-s 只跑主機概況、--sitecheck-json 只印 JSON 到 stdout（給 Ansible／WEBITv3 直接呼叫）
 #   v1.6.7 2026-12-03：HTML 加「6 FCB 強化」分頁（FCB 報告全部項目，每項展開「怎麼檢查／怎麼變更／怎麼驗證」，官方內容取自 TWGCB-01-012 參考檔 gcb_ref_rhel9.json，有放才顯示）；FCB 例外：候選寫在腳本、核准寫在 golive_site.conf（主機、OS 版本、簽核單號、核准人、到期日），核准＋另驗通過才不算不合格；FCB 報告要 root 擁有、非連結、7 天內；2.8／第 6 頁／結論共用同一份判定
 #   v1.6.6 2026-12-02：HTML 美化（大字裁定「可以上線／需確認／不可上線」、圓環＝自動檢核通過率（不含待人工與 N/A）、各區長條（點色塊依區＋狀態下鑽）、SOP 23 步格子帶符號、色盲與對比、A4 列印）；Windows 專用 12 項預設隱藏不算統計、可切換、勾選表下方列項次；文字報告不變
 #   v1.6.5 2026-12-02：HTML 加「SOP STEP 01～23」分頁（逐步對照新機 SOP，正式機／測試機要求分開、附本機證據）；新增 SOP 檢查：/etc/hosts 有本機 IP＋主機名、系統帳號有密碼＋不過期、login.defs 90/1/8、authselect、HISTSIZE、STEP 08/23 套件、repo 只列；1.21 postfix 已停（SOP STEP 14）算合格
@@ -20,7 +30,7 @@
 #   依據 2：主機組「[SOP]新機安裝步驟」（2026-04-21 版 STEP 01~23）
 #   強化項目（密碼/鎖定）以 FCB 強化檢核報告為準（2.1 只收集，判定看 2.8）
 # 適用：RHEL/Rocky/Alma 8/9（SOP 主流程）、Debian 10~12 / Ubuntu 20.04+
-# 性質：**只讀**。不改任何設定；Fix 檔只產生、不執行。
+# 性質：**只讀**。不改任何設定；Fix 檔只產生、不執行。（例外：2.2 會送一行測試訊息到 syslog local6，確認指令紀錄有在寫；-F／--install-cmdlog 才會改設定）
 #
 # 產出（OUT_DIR）：
 #   1. GoLive_Report_<host>_<date>.txt — 逐項指令＋輸出（給主管/稽核）
@@ -29,9 +39,14 @@
 #   4. GoLive_Report_<host>_<date>.html — 同上內容的網頁版（版面比照 SOP 附錄 C 勾選表，可排序、點開看指令輸出）
 #   5. GoLive_<host>_<date>.tar.gz
 #
-# 用法：sudo bash golive_check_linux_v1.6.7.sh        進選單（1-7 勾選、↑↓ 移動、Enter 執行、R 全部、F3/q 離開）
-#       sudo bash golive_check_linux_v1.6.7.sh -a     全部執行
-#       sudo bash golive_check_linux_v1.6.7.sh -c 13  只跑 1、3 區
+# 用法：sudo bash golive_check_linux_v1.6.10.sh        進選單（1-7 勾選、↑↓ 移動、Enter 執行、R 全部、F3/q 離開）
+#       sudo bash golive_check_linux_v1.6.10.sh -a     全部執行
+#       sudo bash golive_check_linux_v1.6.10.sh -c 13  只跑 1、3 區
+#       sudo bash golive_check_linux_v1.6.10.sh -a -r 需求單.txt   加檢查需求單指定的軟體
+#       sudo bash golive_check_linux_v1.6.10.sh -a -t CHG123456   正式報告（帶工單號）；測試用 -m "備註"
+#       sudo bash golive_check_linux_v1.6.10.sh -s     只跑主機概況（Site Check），產 HTML＋JSON
+#       sudo bash golive_check_linux_v1.6.10.sh --sitecheck-json   只把主機概況 JSON 印到 stdout（其他訊息走 stderr）
+#       sudo bash golive_check_linux_v1.6.10.sh --install-cmdlog   只安裝「每個人的指令紀錄」（2.2，先備份）
 # ============================================================
 
 # 不用 set -o pipefail：本腳本大量 `cmd | grep -q`，pipefail 會因 SIGPIPE 間歇誤判（v1.2 拿掉）
@@ -50,13 +65,20 @@ EXPECT_DNS=""                         # 1.3  強制指定 DNS；空白＝依 gol
 # ============================================================
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SITE_CONF="$SCRIPT_DIR/golive_site.conf"   # 固定同目錄，不接受環境變數覆寫（裁判 2026-12-02）
-if [[ ! -f $SITE_CONF ]]; then
+# v1.6.8：只跑主機概況（-s／--sitecheck-json）時設定檔可以沒有（只少了機房／網段區分）；有的話照樣驗權限
+SC_MODE=""; for _a in "$@"; do case $_a in -s|--sitecheck) SC_MODE=html;; --sitecheck-json) SC_MODE=json;; --install-cmdlog) SC_MODE=cmdlog;; esac; done
+if [[ $SC_MODE == json ]]; then exec 3>&1 1>&2; fi   # JSON 模式：fd3＝JSON，其他輸出全部走 stderr，避免污染 stdout
+if [[ ! -f $SITE_CONF && -n $SC_MODE ]]; then
+    echo "（沒有 golive_site.conf：主機概況照跑，機房／網段區分顯示未知）"; SITE_MAP=(); SITE_DNS_SETS=(); NO_CONF=1
+elif [[ ! -f $SITE_CONF ]]; then
     echo "找不到設定檔：$SITE_CONF"
     echo "建立方式：cp $SCRIPT_DIR/golive_site.conf.example $SCRIPT_DIR/golive_site.conf"
     echo "          再用 vi 把每個 <填入> 換成公司內部值（網段表轉檔方式寫在檔尾）。"
     exit 2
 fi
 # root 會 source 這個檔 → 檔案與所在資料夾必須 root 擁有、群組/其他人不可寫，否則拒跑
+MISS_CONF=""
+if [[ -z ${NO_CONF:-} ]]; then
 for f in "$SITE_CONF" "$(dirname "$SITE_CONF")"; do
     if [[ $(stat -c %u "$f") != 0 ]] || (( 0$(stat -c %a "$f") & 022 )); then
         echo "設定檔或其資料夾權限不安全：$f（$(stat -c '%U %a' "$f")）"
@@ -66,7 +88,6 @@ for f in "$SITE_CONF" "$(dirname "$SITE_CONF")"; do
 done
 # shellcheck source=/dev/null
 . "$SITE_CONF"
-MISS_CONF=""
 for v in NTP_SERVER DNS_SEARCH SNMP_COMMUNITY SYS_ACCOUNT SUID_SHELL SMTP_SERVER; do
     [[ -z ${!v} || ${!v} == *"<填入>"* ]] && MISS_CONF+="$v "
 done
@@ -84,9 +105,22 @@ for e in "${SITE_DNS_SETS[@]}"; do
 done
 [[ ${#SITE_MAP[@]} -eq 0 ]] && MISS_CONF+="SITE_MAP "
 for e in "${SITE_MAP[@]}"; do
-    [[ $e =~ ^$_ip/([0-9]|[12][0-9]|3[0-2])\|[^|\<]+$ ]] || { MISS_CONF+="SITE_MAP[$e] "; break; }
+    # v1.6.8：第三欄選填「正式|測試」（也接受 PROD|UAT），沒填＝不判主機名結尾
+    [[ $e =~ ^$_ip/([0-9]|[12][0-9]|3[0-2])\|[^|\<]+(\|(正式|測試|PROD|UAT|prod|uat))?$ ]] || { MISS_CONF+="SITE_MAP[$e](第三欄只能 正式／測試) "; break; }
 done
-if [[ -n $MISS_CONF ]]; then echo "設定檔 $SITE_CONF 還沒填完或格式不對：$MISS_CONF"; exit 2; fi
+fi   # NO_CONF
+AV_PROC_REGEX=${AV_PROC_REGEX:-ds_agent}
+# 1.22 EDR（v1.6.10）：都有預設；值會進指令與 pgrep，限安全字元，不合就退回預設
+EDR_PROC=${EDR_PROC:-}; [[ -z $EDR_PROC || $EDR_PROC =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || EDR_PROC=""
+EDR_BIN=${EDR_BIN:-}; [[ -z $EDR_BIN || $EDR_BIN =~ ^/[A-Za-z0-9._/-]+$ ]] || EDR_BIN=""
+EDR_OLD_PKG=${EDR_OLD_PKG:-}; [[ -z $EDR_OLD_PKG || $EDR_OLD_PKG =~ ^[A-Za-z0-9_][A-Za-z0-9_.+-]*$ ]] || EDR_OLD_PKG=""
+EDR_INSTALLER=${EDR_INSTALLER:-edr_install.sh}; [[ $EDR_INSTALLER =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || EDR_INSTALLER=edr_install.sh
+declare -p EDR_SITE_CODE >/dev/null 2>&1 || EDR_SITE_CODE=()
+PROD_T_WARN_REGEX=${PROD_T_WARN_REGEX:-'[0-9][Tt]$'}   # 1.2 正式網段主機名符合這個就提醒（可能放錯網段）；golive_site.conf 可改
+if [[ -n $MISS_CONF ]]; then
+    if [[ -n $SC_MODE ]]; then echo "（設定檔還沒填完：$MISS_CONF；主機概況照跑）"
+    else echo "設定檔 $SITE_CONF 還沒填完或格式不對：$MISS_CONF"; exit 2; fi
+fi
 SNMP_MASK="${SNMP_COMMUNITY:0:2}****"   # 報告裡只顯示前 2 碼
 NTP_DEFAULT=$NTP_SERVER
 TIMEZONE="Asia/Taipei"                # 2.2  SOP STEP 10
@@ -169,6 +203,47 @@ BG_C="\033[46;97m"; BG_D="\033[100;97m"; BG_Y="\033[43;30m"
 # 前置
 # ============================================================
 HOST=$(hostname -s); DATE=$(date +%Y%m%d)
+
+# v1.6.8 工單號／測試備註（使用者 12/03）：有工單號＝正式報告；沒有＝測試報告（必打備註）。
+#   檔名帶工單號或 _TEST；工單號不能事後改（填錯重跑）。-t 工單號、-m "備註" 可免互動。
+TICKET=""; TEST_NOTE=""; FTAG=""
+TICKET_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$'
+ticket_setup() {
+    if [[ -z $TICKET && -z $TEST_NOTE ]] && { : </dev/tty; } 2>/dev/null; then
+        while true; do
+            read -r -p "工單號碼（正式報告必填；測試直接按 Enter）：" TICKET </dev/tty || TICKET=""
+            TICKET=${TICKET//[[:space:]]/}
+            [[ -z $TICKET || $TICKET =~ $TICKET_RE ]] && break
+            echo "工單號只能用英數字與 . _ -（最多 40 字），請重打"
+        done
+        if [[ -z $TICKET ]]; then
+            while [[ -z ${TEST_NOTE//[[:space:]]/} ]]; do
+                read -r -p "這是測試報告，請打一句備註（例：095T 試跑新版）：" TEST_NOTE </dev/tty || break
+            done
+        fi
+    fi
+    if [[ -n $TICKET ]]; then
+        [[ $TICKET =~ $TICKET_RE ]] || { echo "工單號只能用英數字與 . _ -，最多 40 字（收到：$TICKET）"; exit 1; }
+        TEST_NOTE=""; FTAG="_$TICKET"
+    else
+        TEST_NOTE=$(printf '%s' "$TEST_NOTE" | tr -d '\000-\037\177')
+        [[ -z ${TEST_NOTE//[[:space:]]/} ]] && TEST_NOTE="未填備註（非互動執行）"
+        TEST_NOTE=${TEST_NOTE:0:100}; FTAG="_TEST"
+    fi
+}
+ticket_text() { [[ -n $TICKET ]] && echo "工單號：$TICKET（正式報告）" || echo "★ 測試報告（非正式，不可當上線證明）｜備註：$TEST_NOTE"; }
+# 雜湊值：存一份 SHA256SUMS，畫面印出要貼進工單的那行。雜湊值放在報告裡面證明不了沒被改，要存到工單才算數
+write_sums() {   # $@ = 要算的檔案；第一個是「主要交付檔」（有 tar.gz 就是它）
+    command -v sha256sum >/dev/null || { echo "沒有 sha256sum，略過雜湊值"; return; }
+    local f names=(); for f in "$@"; do [[ -f $f ]] && names+=("$(basename "$f")"); done
+    ((${#names[@]})) || return
+    SUMS="$OUT_DIR/SHA256SUMS_${HOST}_${DATE}${FTAG}.txt"
+    ( cd "$OUT_DIR" && sha256sum -- "${names[@]}" ) > "$SUMS"; chmod 600 "$SUMS"
+    echo -e "${C_B}雜湊值（SHA-256）${C_0}全部檔案的雜湊值存在：${C_Y}$SUMS${C_0}"
+    if [[ -n $TICKET ]]; then echo -e "${C_Y}★ 請把下面這行貼進工單 $TICKET（之後用 sha256sum 檔名 重算，跟工單上的比，一樣＝沒改過）：${C_0}"
+    else echo "測試報告：雜湊值不用貼工單，需要的話記在備註"; fi
+    if [[ $1 == *.tar.gz && -f $1 ]]; then grep -F -- "  $(basename "$1")" "$SUMS" | sed 's/^/  /'; else sed 's/^/  /' "$SUMS"; fi
+}
 HAS_SYSTEMD=1; command -v systemctl >/dev/null && [[ -d /run/systemd/system ]] || HAS_SYSTEMD=0
 
 # ============================================================
@@ -236,7 +311,282 @@ pkg_ok() {
 }
 listening()   { ss -Htln 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]$1\$"; }
 conf_lines()  { grep -hEv '^\s*(#|$)' "$@" 2>/dev/null; }   # -h：多檔時不帶檔名前綴（否則 $1 會變成「檔名:pool」）
+edr_site_code() {   # SITE_NAME → 安裝檔機房代碼（EDR_SITE_CODE；沒對應＝空，安裝檔會自己問）
+    local e; [[ -n $SITE_NAME ]] || return 0
+    for e in "${EDR_SITE_CODE[@]}"; do [[ ${e%%|*} == "$SITE_NAME" && ${e##*|} =~ ^(NH|DN|BQ)$ ]] && { echo "${e##*|}"; return; }; done
+}
+edr_installer_bad() {   # 安裝檔含金鑰、會以 root 執行 → 要 root 擁有、不是連結、群組／其他人沒有任何權限；印不合格原因（空＝合格）
+    local f=$SCRIPT_DIR/$EDR_INSTALLER
+    if [[ -L $f ]]; then echo "是連結"
+    elif [[ $(stat -c %u "$f") != 0 ]]; then echo "不是 root 擁有（$(stat -c %U "$f")）"
+    elif (( 0$(stat -c %a "$f") & 077 )); then echo "權限 $(stat -c %a "$f")（群組／其他人可讀或可寫）"; fi
+}
+edr_install_cmd() {   # 1.22 的 Fix：有合一支安裝檔（且權限安全）就給完整指令，否則是人工提示；$1＝附加參數（例 --force）
+    local c f=$SCRIPT_DIR/$EDR_INSTALLER bad; c=$(edr_site_code)
+    if [[ ! -e $f && ! -L $f ]]; then
+        echo "# 人工：EDR 沒裝；把 $EDR_INSTALLER（edr_bundle_make.sh 產生，含金鑰）放到 $SCRIPT_DIR 後重跑本工具，或到共用資料夾 EDR\ 該機房取官方腳本"; return; fi
+    bad=$(edr_installer_bad)
+    if [[ -n $bad ]]; then echo "# 人工：安裝檔 $f $bad，為安全不執行；請 chown root:root 並 chmod 600 後重跑本工具"; return; fi
+    printf 'bash %q%s%s%s\n' "$f" "${c:+ --site $c}" "${GOLIVE_ENV:+ --env $GOLIVE_ENV}" "${1:+ $1}"
+}
+edr_offer() {   # 檢查完發現 EDR 沒裝 → 有終端機、有安裝檔（權限安全）、是 root 才問要不要順便裝；$1＝裝好後要重跑的區（空＝不重跑）
+    local i need=0 ans
+    [[ -n ${EDR_OFFERED:-} || $EUID -ne 0 ]] && return 0
+    for i in "${!R_ID[@]}"; do [[ ${R_ID[$i]} == 1.22 && ${R_ST[$i]} == FAIL && ${R_FIX[$i]} == bash\ * ]] && need=1; done
+    (( need )) && { : </dev/tty; } 2>/dev/null || return 0
+    [[ -z $(edr_installer_bad) ]] || return 0   # 檢查到現在之間被換掉／改權限就不執行
+    EDR_OFFERED=1
+    # 提問與安裝畫面一律直接走終端機：輸出被導到檔案（> out.txt 2>&1）時也看得到，不會看不到卻卡在等輸入（裁判 2026-12-03）
+    printf '\nEDR（%s）沒裝。這跟上面的自動設定是兩回事：要現在用 %s 順便裝嗎？(y/N) ' "$EDR_PROC" "$EDR_INSTALLER" >/dev/tty
+    read -r ans </dev/tty || ans=n
+    [[ $ans == y || $ans == Y ]] || { echo "不裝（報告維持 1.22 不合格）。"; return 0; }
+    local c; c=$(edr_site_code)
+    bash "$SCRIPT_DIR/$EDR_INSTALLER" ${c:+--site "$c"} ${GOLIVE_ENV:+--env "$GOLIVE_ENV"} </dev/tty >/dev/tty 2>&1
+    local rc=$?
+    [[ -n ${FIXLOG:-} ]] && echo "[EDR 順便安裝] $EDR_INSTALLER ${c:+--site $c} ${GOLIVE_ENV:+--env $GOLIVE_ENV}：rc=$rc（0 成功／1 失敗／2 沒執行／3 取消／4 待確認；明細 /var/log/edr_install.log）" >> "$FIXLOG"
+    case $rc in
+        0) echo -e "${C_G}EDR 安裝完成${C_0}" ;;
+        4) echo -e "${C_Y}EDR 在跑，但官方腳本回傳不是 0${C_0}，請看上面訊息確認；紀錄在 /var/log/edr_install.log" ;;
+        3) echo "沒裝（在安裝檔那一步取消）。"; return 0 ;;
+        2) echo "沒裝（安裝檔沒有執行，看上面訊息）。"; return 0 ;;
+        *) echo -e "${C_R}EDR 安裝沒成功（rc=$rc）${C_0}，看上面訊息；紀錄在 /var/log/edr_install.log"; return 0 ;;
+    esac
+    [[ -n $1 ]] && { echo -e "\n重新檢查，讓報告反映安裝後的狀態…"; run_selected "$1"; }
+}
 root_cron_has() { crontab -l -u root 2>/dev/null | grep -Ev '^\s*(#|$)' | grep -qF -- "$1"; }   # root 的 crontab -l 有沒有引用某路徑
+
+# ============================================================
+# v1.6.9 指令紀錄（cmdlog）：每個人的 history 帶時間、即時寫入、不互蓋；每個指令「執行前」連同本人／來源 IP／tty／session 送 syslog
+#   檔案：/etc/profile.d/zz-cmdlog.sh、/etc/rsyslog.d/cmdlog.conf（local6 → /var/log/cmdlog，600）、/etc/logrotate.d/cmdlog
+#   設定（golive_site.conf）：CMDLOG_KEEP_DAYS 本機保留天數（預設 180）、CMDLOG_FACILITY（預設 local6）
+#   正式機另由 5.4 的 *.* 轉送 ArcSight（不加 stop，不會漏送）
+#   安裝：bash golive_check_linux_v*.sh --install-cmdlog（先備份到 /root/golive_backup_cmdlog_<時間>；失敗全部還原）
+# ============================================================
+CMDLOG_MARK="golive cmdlog v2"
+CMDLOG_PROFILE=/etc/profile.d/zz-cmdlog.sh
+CMDLOG_RSYS=/etc/rsyslog.d/cmdlog.conf
+CMDLOG_ROT=/etc/logrotate.d/cmdlog
+CMDLOG_FILE=/var/log/cmdlog
+CMDLOG_KEEP_DAYS=${CMDLOG_KEEP_DAYS:-180}
+CMDLOG_FACILITY=${CMDLOG_FACILITY:-local6}
+SELF="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
+
+cmdlog_profile_text() { sed "s/__FAC__/$CMDLOG_FACILITY/g" <<'__CMDLOG_PROFILE_EOF__'
+# /etc/profile.d/zz-cmdlog.sh — golive cmdlog v2（由 golive_check 安裝，勿手改；改了下次 -F 會蓋回）
+# 每個人的指令紀錄：history 帶時間、即時寫入、不互蓋；每個指令「執行前」另送 syslog（__FAC__ → /var/log/cmdlog）
+# 注意：這是「方便查」的紀錄，不是防竄改的稽核。不會記到：bash --norc、非 bash shell、ssh host "指令"、排程與腳本內部、
+#       set +o history 之後（只留一筆警告）。要完整且防竄改請用 auditd＋轉 ArcSight。
+# 指令列上的密碼：常見寫法（password=、--password 、sshpass -p、IDENTIFIED BY）送 syslog 前會遮成 ****；~/.bash_history 仍是原文
+[ -n "${BASH_VERSION:-}" ] || return 0
+case $- in *i*) ;; *) return 0 ;; esac
+[ -n "${__CMDLOG_ON:-}" ] && return 0
+
+HISTTIMEFORMAT='%F %T '
+HISTSIZE=10000
+HISTFILESIZE=10000
+HISTCONTROL=
+HISTIGNORE=
+# 一律寫到「目前帳號」自己的家目錄（su 不加 - 時 $HOME 還是原帳號，不能寫到別人的檔）
+HISTFILE=$(getent passwd "$(id -u)" | cut -d: -f6)/.bash_history
+[ "$HISTFILE" = /.bash_history ] && HISTFILE=$HOME/.bash_history
+shopt -s histappend promptvars
+# 不要在這裡 set -o history：開機檔讀到一半打開，會把這個檔本身每一行都寫進 history
+
+__cmdlog_who() {   # 本人：登入時核發的 loginuid（sudo／su 之後不變）→ SUDO_USER → logname
+    local u="" id=""
+    [ -r /proc/self/loginuid ] && read -r id < /proc/self/loginuid
+    [ -n "$id" ] && [ "$id" != 4294967295 ] && u=$(id -nu "$id" 2>/dev/null)
+    [ -z "$u" ] && u=${SUDO_USER:-}
+    [ -z "$u" ] && u=$(logname 2>/dev/null)
+    printf '%s' "${u:-$(id -nu)}"
+}
+__cmdlog_ip() {    # 來源：logind 的 RemoteHost → utmp（who -m）→ SSH_CLIENT → 父行程的 SSH_CLIENT → local
+    local ip="" p e
+    command -v loginctl >/dev/null 2>&1 && ip=$(loginctl show-session self -p RemoteHost --value 2>/dev/null)
+    [ -z "$ip" ] && ip=$(who -m 2>/dev/null | sed -n 's/.*(\([^()]*\))[[:space:]]*$/\1/p')
+    case $ip in *:S.*|*tmux*|*screen*) ip= ;; esac
+    [ -z "$ip" ] && { ip=${SSH_CLIENT:-}; ip=${ip%% *}; }
+    if [ -z "$ip" ]; then
+        p=$PPID
+        while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null; do
+            e=$(tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | sed -n 's/^SSH_CLIENT=\([^ ]*\).*/\1/p')
+            [ -n "$e" ] && { ip=$e; break; }
+            p=$(awk '/^PPid:/{print $2}' "/proc/$p/status" 2>/dev/null)
+        done
+    fi
+    ip=${ip//[^0-9A-Za-z.:_-]/_}
+    printf '%s' "${ip:-local}"
+}
+__CMDLOG_ON=1
+__CMDLOG_LOGIN=$(__cmdlog_who)
+__CMDLOG_IP=$(__cmdlog_ip)
+__CMDLOG_TTY=$(tty -s 2>/dev/null && tty); __CMDLOG_TTY=${__CMDLOG_TTY#/dev/}
+__CMDLOG_SES=$(cat /proc/self/sessionid 2>/dev/null)
+__CMDLOG_HEAD="login=$__CMDLOG_LOGIN user=$(id -nu) ip=$__CMDLOG_IP tty=${__CMDLOG_TTY:-none} ses=${__CMDLOG_SES:-none} pid=$$"
+__CMDLOG_LAST=
+__CMDLOG_FIRST=1
+__CMDLOG_HOFF=
+
+__cmdlog_send() {  # $1 = 指令文字；遮密碼、去控制字元，太長切段（UDP 轉 ArcSight 不超過一個封包）
+    local cmd=$1 d n i=0 part
+    cmd=${cmd//$'\n'/ \\n }
+    cmd=$(printf '%s' "$cmd" | tr -d '\000-\010\013-\037' | sed -E \
+        -e 's/((pass(word|wd)?|pwd|token|secret|api_?key)[A-Za-z_]*[=:])("[^"]*"|'"'"'[^'"'"']*'"'"'|[^[:space:]]+)/\1****/Ig' \
+        -e 's/(--(pass(word|wd)?|token|secret)[[:space:]]+)("[^"]*"|'"'"'[^'"'"']*'"'"'|[^[:space:]]+)/\1****/Ig' \
+        -e 's/(sshpass[[:space:]]+-p[[:space:]]*)[^[:space:]]+/\1****/g' \
+        -e 's/(identified[[:space:]]+by[[:space:]]+)("[^"]*"|'"'"'[^'"'"']*'"'"'|[^[:space:]]+)/\1****/Ig')
+    d=${PWD//[^[:print:]]/?}
+    n=$(( (${#cmd} + 399) / 400 )); [ "$n" -lt 1 ] && n=1
+    while [ $i -lt $n ]; do
+        part=${cmd:$((i*400)):400}
+        logger -p __FAC__.info -t cmdlog -- "$__CMDLOG_HEAD$([ "$n" -gt 1 ] && echo " part=$((i+1))/$n") pwd=$d cmd=$part" 2>/dev/null
+        i=$((i+1))
+    done
+}
+__cmdlog_pre() {   # PS0：讀到指令、執行之前（斷線、reboot、卡住的指令也記得到）；跑在子 shell，只能讀不能改狀態
+    local line
+    shopt -qo history || return 0
+    line=$(builtin history 1)
+    [ -n "$__CMDLOG_FIRST" ] && return 0
+    [ -n "$line" ] && [ "$line" != "$__CMDLOG_LAST" ] || return 0
+    [[ $line =~ ^\ *[0-9]+\*?\ +[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9:]{8}\ (.*)$ ]] && line=${BASH_REMATCH[1]}
+    __cmdlog_send "$line"
+}
+__cmdlog_prompt() {  # 每次回到提示字元：把這次的指令寫進 ~/.bash_history，記下目前最後一筆
+    local rc=$? line
+    # 有人 set +o history：從這裡沒辦法幫他打開（bash 跑完 PROMPT_COMMAND 會還原），只能留一筆警告
+    if ! shopt -qo history; then
+        [ -z "$__CMDLOG_HOFF" ] && logger -p __FAC__.warning -t cmdlog -- "$__CMDLOG_HEAD pwd=${PWD//[^[:print:]]/?} cmd=[cmdlog] 警告：history 被關閉（set +o history），之後的指令不會記錄，直到 set -o history 或重新登入" 2>/dev/null
+        __CMDLOG_HOFF=1; return $rc
+    fi
+    __CMDLOG_HOFF=
+    line=$(builtin history 1)
+    if [ "$line" != "$__CMDLOG_LAST" ]; then
+        [ -z "$__CMDLOG_FIRST" ] && builtin history -a
+        __CMDLOG_LAST=$line
+    fi
+    __CMDLOG_FIRST=
+    return $rc
+}
+
+logger -p __FAC__.info -t cmdlog -- "$__CMDLOG_HEAD pwd=${PWD//[^[:print:]]/?} cmd=[cmdlog] 開始 session" 2>/dev/null
+PROMPT_COMMAND="__cmdlog_prompt${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
+PS0='$(__cmdlog_pre)'"${PS0:-}"
+readonly HISTTIMEFORMAT HISTSIZE HISTFILESIZE HISTCONTROL HISTIGNORE HISTFILE PROMPT_COMMAND PS0
+readonly __CMDLOG_ON __CMDLOG_LOGIN __CMDLOG_IP __CMDLOG_TTY __CMDLOG_SES __CMDLOG_HEAD
+readonly -f __cmdlog_prompt __cmdlog_pre __cmdlog_send __cmdlog_who __cmdlog_ip
+__CMDLOG_PROFILE_EOF__
+}
+
+cmdlog_rsys_text() { cat <<EOF
+# $CMDLOG_MARK（由 golive_check 安裝）：每個人的指令紀錄（$CMDLOG_FACILITY）另寫 $CMDLOG_FILE
+# 不加 stop：照常進 messages／syslog，也照常被 *.* 轉送 ArcSight（不漏送）
+$CMDLOG_FACILITY.*    action(type="omfile" file="$CMDLOG_FILE" fileCreateMode="0600")
+EOF
+}
+
+cmdlog_rot_text() {   # $1 擁有者 $2 群組；/var/log 若群組可寫（Debian/Ubuntu），logrotate 要 su
+local su=""; (( 0$(stat -c %a /var/log) & 022 )) && su="    su root $(stat -c %G /var/log)"
+cat <<EOF
+# $CMDLOG_MARK（由 golive_check 安裝）：每天切一份（超過 100M 也切），保留 $CMDLOG_KEEP_DAYS 天（golive_site.conf 的 CMDLOG_KEEP_DAYS）
+$CMDLOG_FILE {
+    daily
+    maxsize 100M
+    rotate $CMDLOG_KEEP_DAYS
+    maxage $CMDLOG_KEEP_DAYS
+    dateext
+    dateformat -%Y%m%d-%s
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0600 $1 $2
+${su:+$su
+}    sharedscripts
+    postrotate
+        /usr/bin/systemctl kill -s HUP rsyslog.service >/dev/null 2>&1 || true
+    endscript
+}
+EOF
+}
+
+cmdlog_owner() {   # rsyslog 若降權執行（Debian/Ubuntu 的 $PrivDropToUser），檔案要給那個帳號
+    local u g
+    u=$(conf_lines /etc/rsyslog.conf /etc/rsyslog.d/*.conf | awk '$1=="$PrivDropToUser"{print $2}' | tail -1)
+    g=$(conf_lines /etc/rsyslog.conf /etc/rsyslog.d/*.conf | awk '$1=="$PrivDropToGroup"{print $2}' | tail -1)
+    echo "${u:-root} ${g:-${u:-root}}"
+}
+
+cmdlog_selftest() {   # 送一行測試訊息（標明是自我測試），5 秒內出現在檔尾＝0
+    local tok="golive_selftest_$$_${RANDOM}${RANDOM}" i
+    logger -p "$CMDLOG_FACILITY.info" -t cmdlog -- "[golive 自我測試，非使用者指令] $tok" 2>/dev/null || return 1
+    for i in 1 2 3 4 5 6 7 8 9 10; do tail -n 300 "$CMDLOG_FILE" 2>/dev/null | grep -qF -- "$tok" && return 0; sleep 0.5; done
+    return 1
+}
+
+cmdlog_other_users() {   # 別的規則有沒有在用同一個 facility（local6.none 這種排除不算）
+    grep -HnE "(^|[;[:space:]])$CMDLOG_FACILITY\.|syslogfacility-text.*$CMDLOG_FACILITY" /etc/rsyslog.conf /etc/rsyslog.d/*.conf 2>/dev/null \
+        | grep -v "^$CMDLOG_RSYS:" | grep -Ev "^[^:]+:[0-9]+:\s*#" | grep -Ev "$CMDLOG_FACILITY\.none" | cut -d: -f1,2
+}
+
+cmdlog_status() {   # 印出缺什麼（空白＝全部都在、而且有在寫）
+    local m=""
+    grep -qF "$CMDLOG_MARK" "$CMDLOG_PROFILE" 2>/dev/null && grep -qF -- "-p $CMDLOG_FACILITY." "$CMDLOG_PROFILE" || m+="profile.d 設定檔（$CMDLOG_MARK）；"
+    conf_lines /etc/rsyslog.conf /etc/rsyslog.d/*.conf | grep -Eq "^\s*$CMDLOG_FACILITY\.[^[:space:]]*\s.*$CMDLOG_FILE" || m+="rsyslog $CMDLOG_FACILITY→$CMDLOG_FILE 規則；"
+    grep -qF "$CMDLOG_FILE" "$CMDLOG_ROT" 2>/dev/null || m+="logrotate 設定；"
+    svc_active rsyslog || m+="rsyslog 沒在執行；"
+    if [[ -f $CMDLOG_FILE ]]; then
+        [[ $(stat -c %a "$CMDLOG_FILE") == 600 ]] || m+="$CMDLOG_FILE 權限不是 600；"
+        cmdlog_selftest || m+="測試訊息 5 秒內沒寫進 $CMDLOG_FILE；"
+    else m+="$CMDLOG_FILE 不存在；"; fi
+    echo "${m%；}"
+}
+
+cmdlog_install() {
+    [[ $EUID -eq 0 ]] || { echo "要 root"; return 1; }
+    [[ $CMDLOG_KEEP_DAYS =~ ^[0-9]+$ ]] && (( CMDLOG_KEEP_DAYS >= 1 && CMDLOG_KEEP_DAYS <= 3650 )) \
+        || { echo "CMDLOG_KEEP_DAYS 要是 1～3650 的整數（現在：$CMDLOG_KEEP_DAYS）"; return 1; }
+    [[ $CMDLOG_FACILITY =~ ^local[0-7]$ ]] || { echo "CMDLOG_FACILITY 只能 local0～local7（現在：$CMDLOG_FACILITY）"; return 1; }
+    command -v rsyslogd >/dev/null && command -v logger >/dev/null || { echo "沒有 rsyslog 或 logger，請先安裝 rsyslog（RHEL 官方套件）"; return 1; }
+    local other; other=$(cmdlog_other_users)
+    [[ -n $other ]] && { echo "$CMDLOG_FACILITY 已被其他規則使用（$other），為避免混在一起先不裝；可在 golive_site.conf 設 CMDLOG_FACILITY 換一個 local0～7"; return 1; }
+    local BK f; BK="/root/golive_backup_cmdlog_$(date +%Y%m%d_%H%M%S)"
+    mkdir -p "$BK" && chmod 700 "$BK" || { echo "建不了備份資料夾 $BK，中止，什麼都沒改"; return 1; }
+    for f in "$CMDLOG_PROFILE" "$CMDLOG_RSYS" "$CMDLOG_ROT"; do
+        [[ -e $f ]] && { cp -a --parents "$f" "$BK/" || { echo "備份 $f 失敗，中止，什麼都沒改"; return 1; }; }
+    done
+    echo "備份：$BK"
+    cmdlog_rollback() {   # 三個檔還原成安裝前（原本沒有的就刪掉）
+        local g; for g in "$CMDLOG_PROFILE" "$CMDLOG_RSYS" "$CMDLOG_ROT"; do
+            if [[ -e $BK$g ]]; then cp -a "$BK$g" "$g"; else rm -f "$g"; fi; done
+        rm -f "$CMDLOG_PROFILE.tmp"
+        echo "已還原成安裝前（備份在 $BK）"
+    }
+    local own grp old_rsys; read -r own grp <<<"$(cmdlog_owner)"
+    old_rsys=$(cat "$CMDLOG_RSYS" 2>/dev/null)
+    cmdlog_profile_text > "$CMDLOG_PROFILE.tmp" && chmod 644 "$CMDLOG_PROFILE.tmp" && bash -n "$CMDLOG_PROFILE.tmp" \
+        || { echo "設定檔產生或語法檢查失敗（不該發生）"; cmdlog_rollback; return 1; }
+    mv -f "$CMDLOG_PROFILE.tmp" "$CMDLOG_PROFILE"
+    cmdlog_rsys_text > "$CMDLOG_RSYS" && chmod 644 "$CMDLOG_RSYS"
+    cmdlog_rot_text "$own" "$grp" > "$CMDLOG_ROT" && chmod 644 "$CMDLOG_ROT"
+    [[ -e $CMDLOG_FILE ]] || : > "$CMDLOG_FILE"
+    chown "$own:$grp" "$CMDLOG_FILE" && chmod 600 "$CMDLOG_FILE"
+    command -v restorecon >/dev/null && restorecon -F "$CMDLOG_PROFILE" "$CMDLOG_RSYS" "$CMDLOG_ROT" "$CMDLOG_FILE" 2>/dev/null
+    if ! rsyslogd -N1 >"$BK/rsyslog_check.txt" 2>&1; then
+        echo "rsyslog 設定檢查失敗（見 $BK/rsyslog_check.txt），rsyslog 不重啟"; cmdlog_rollback; return 1
+    fi
+    if [[ $(cat "$CMDLOG_RSYS") != "$old_rsys" ]] || ! svc_active rsyslog; then
+        systemctl restart rsyslog || { echo "rsyslog 重啟失敗：journalctl -u rsyslog -n 30"; cmdlog_rollback; systemctl restart rsyslog; return 1; }
+        sleep 1
+    else echo "rsyslog 規則沒變，不重啟 rsyslog"; fi
+    local miss; miss=$(cmdlog_status)
+    if [[ -z $miss ]]; then
+        echo "指令紀錄已啟用：$CMDLOG_FILE（$CMDLOG_FACILITY，保留 $CMDLOG_KEEP_DAYS 天）。已經登入的連線要重新登入才會開始記。"
+        echo "查某個 IP：grep 'ip=10.1.2.3 ' $CMDLOG_FILE   查某人：grep 'login=alice ' $CMDLOG_FILE"
+        return 0
+    fi
+    echo "裝好了但檢查沒過：$miss（設定保留，備份在 $BK）"; return 1
+}
 
 # 依本機 IP 找地點（最長前綴相符）→ SITE_NAME / SITE_DNS / SITE_NTP
 ip2int() { local a b c d; IFS=. read -r a b c d <<<"$1"; echo $(( (10#$a<<24)+(10#$b<<16)+(10#$c<<8)+10#$d )); }
@@ -245,8 +595,8 @@ site_field() {   # 機房 欄位(2=DNS 3=NTP 4=ArcSight)
 }
 resolve_site() {   # 本機 IP 對網段表（CIDR 最長相符）→ SITE_NAME/SITE_DNS/SITE_NTP/SITE_ARC
     # 多網卡：預設路由那張的 IP 排第一，第一個查得到網段的 IP 就定案（不跨網卡比最長）
-    local ip ent cidr net bits mask ipi best=-1 defip
-    SITE_NAME=""; SITE_CIDR=""
+    local ip ent cidr net bits mask ipi best=-1 defip z
+    SITE_NAME=""; SITE_CIDR=""; SITE_ZONE=""; SITE_IP=""
     defip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src"){print $(i+1);exit}}')
     for ip in $defip $(ip -4 -o addr 2>/dev/null | awk '$2!="lo"{split($4,a,"/");print a[1]}'); do
         [[ -n $SITE_NAME ]] && break
@@ -255,7 +605,9 @@ resolve_site() {   # 本機 IP 對網段表（CIDR 最長相符）→ SITE_NAME/
             cidr=${ent%%|*}; net=${cidr%/*}; bits=${cidr#*/}
             mask=$(( bits == 0 ? 0 : (0xFFFFFFFF << (32 - bits)) & 0xFFFFFFFF ))
             if (( (ipi & mask) == ($(ip2int "$net") & mask) && bits > best )); then
-                best=$bits; SITE_NAME=${ent#*|}; SITE_CIDR=$cidr
+                best=$bits; SITE_CIDR=$cidr; SITE_IP=$ip
+                IFS='|' read -r _ SITE_NAME z <<<"$ent"
+                case ${z^^} in 正式|PROD) SITE_ZONE=PROD;; 測試|UAT) SITE_ZONE=UAT;; *) SITE_ZONE="";; esac
             fi
         done
     done
@@ -295,9 +647,37 @@ done_item "1.1" "作業系統版本" INFO "$( [[ -f /etc/redhat-release ]] && ca
 
 rpt_item "1.2" "電腦名稱"; rpt_cmd "hostname"
 HN=$(hostname)
-if [[ -z $EXPECT_HOSTNAME ]]; then done_item "1.2" "電腦名稱" INFO "$HN" "-" ""
-elif [[ ${HN,,} == "${EXPECT_HOSTNAME,,}" ]]; then done_item "1.2" "電腦名稱" PASS "$HN" "$EXPECT_HOSTNAME" ""
-else done_item "1.2" "電腦名稱" FAIL "$HN" "$EXPECT_HOSTNAME" "hostnamectl set-hostname $EXPECT_HOSTNAME --static"; fi
+# v1.6.8：期望主機名比對＋「網段區分」判主機名結尾（測試網段要以 T 結尾），取最差
+local hn_st=INFO hn_exp="-" hn_fix="" hn_note="" hs zn
+hs=$(hostname -s 2>/dev/null); hs=${hs:-$HN}
+hn_worse() { (( $(st_rank "$1") > $(st_rank "$hn_st") )) && hn_st=$1; }
+if [[ -n $EXPECT_HOSTNAME ]]; then
+    hn_exp=$EXPECT_HOSTNAME
+    if [[ ${HN,,} == "${EXPECT_HOSTNAME,,}" ]]; then hn_worse PASS
+    else hn_worse FAIL; hn_fix="hostnamectl set-hostname $EXPECT_HOSTNAME --static"; fi
+fi
+zn=$( [[ $SITE_ZONE == UAT ]] && echo 測試 || echo 正式 )
+if [[ -n $SITE_ZONE ]]; then
+    echo "（網段區分：$SITE_IP 屬 $SITE_CIDR $SITE_NAME → ${zn}網段；短主機名 $hs）" >> "$RPT"
+    [[ $hn_exp == "-" ]] && hn_exp=""
+    if [[ $SITE_ZONE == UAT ]]; then
+        hn_exp+="${hn_exp:+；}測試網段：主機名以 T 結尾"
+        if [[ ${hs: -1} == [Tt] ]]; then hn_worse PASS
+        else hn_worse FAIL; hn_note+="測試網段（$SITE_CIDR）主機名沒有以 T 結尾；"
+             hn_fix+="${hn_fix:+ ; }# 人工：測試機主機名改成以 T 結尾（hostnamectl set-hostname <新名>T --static），並同步 /etc/hosts、DNS、CMDB"; fi
+    else
+        hn_exp+="${hn_exp:+；}正式網段：主機名不以 T 結尾"
+        if [[ $hs =~ $PROD_T_WARN_REGEX ]]; then hn_worse WARN; hn_note+="正式網段（$SITE_CIDR）主機名卻像測試機（結尾 T），確認是不是放錯網段或命名錯；"
+        else hn_worse PASS; fi
+    fi
+    if [[ -n $GOLIVE_ENV && $GOLIVE_ENV != "$SITE_ZONE" ]]; then
+        hn_worse WARN; hn_note+="執行時選的是$( [[ $GOLIVE_ENV == UAT ]] && echo 測試機 || echo 正式機 )，但 IP 在${zn}網段；"
+    fi
+elif [[ -n $SITE_NAME ]]; then
+    echo "（網段表沒填第三欄「正式／測試」，不判主機名結尾）" >> "$RPT"
+fi
+[[ -n $hn_note ]] && echo "（${hn_note%；}）" >> "$RPT"
+done_item "1.2" "電腦名稱" "$hn_st" "$HN${hn_note:+（${hn_note%；}）}" "${hn_exp:--}" "$hn_fix"
 
 rpt_item "1.3" "IP／DNS"
 rpt_cmd "ip -4 -br addr" "cat /etc/resolv.conf" "ls /etc/NetworkManager/conf.d/"
@@ -399,12 +779,20 @@ MISS=""; for p in telnet ftp; do pkg_ok "$p" || command -v "$p" >/dev/null || MI
 if [[ -z $MISS ]]; then done_item "1.11" "Telnet／FTP Client" PASS "telnet、ftp 已裝" "已裝" ""
 else done_item "1.11" "Telnet／FTP Client" FAIL "缺 $MISS" "已裝" "$PKG_INSTALL $MISS"; fi
 
-# 公司 Linux 版 ApexOne 實際程序名未查證（2026-12-02）：先認 AV_PROC_REGEX，認不到只給 WARN，不判 FAIL
-rpt_item "1.12" "Trend 防毒安裝"; rpt_cmd "systemctl is-active ds_agent" "ls -d /opt/ds_agent /opt/TrendMicro" "ps -eo comm,args | grep -Ei ${AV_PROC_REGEX@Q}'|trend' | grep -v grep"
-AVP=$(ps -eo args= 2>/dev/null | grep -Ei "$AV_PROC_REGEX" | awk '{n=$1; sub(".*/","",n); if(n!="grep") print n}' | sort -u | xargs)
-if svc_active ds_agent || [[ -n $AVP ]]; then done_item "1.12" "Trend 防毒" PASS "執行中：${AVP:-ds_agent}" "執行中" ""
-elif [[ -d /opt/ds_agent || -d /opt/TrendMicro ]]; then done_item "1.12" "Trend 防毒" WARN "有安裝目錄，但沒認出執行中的程序" "執行中" "# 用 ps -ef | grep -i trend 確認程序名，必要時調 golive_site.conf 的 AV_PROC_REGEX"
-else done_item "1.12" "Trend 防毒" WARN "沒認出防毒程序（程序名待確認）" "執行中" "# 安裝檔：$AV_INSTALL_HINT"; fi
+# 1.12 防毒：2026-12-03 095T 實查官方 RPM＝套件 ds_agent（Trend Micro Deep Security Agent）、服務 ds_agent.service
+#   有裝＋服務在跑（且開機自啟）＝PASS；在跑但沒設開機自啟＝WARN；有裝沒跑＝FAIL；沒裝但認到其他防毒程序（AV_PROC_REGEX，只比程式名）＝WARN；都沒有＝FAIL
+AV_PKG=${AV_PKG:-ds_agent}; [[ $AV_PKG =~ ^[A-Za-z0-9][A-Za-z0-9_.+-]*$ ]] || AV_PKG=ds_agent
+rpt_item "1.12" "Trend 防毒安裝"; rpt_cmd "rpm -q $AV_PKG" "systemctl is-active $AV_PKG" "systemctl is-enabled $AV_PKG" "ps -eo stat=,args= | grep -Ei ${AV_PROC_REGEX@Q} | grep -v grep"
+# 只比程式名（args 第一欄去路徑），不比參數：避免 tail／vi 某個 ds_agent.log 被當成防毒在跑；殭屍／停止中的程序不算
+AVP=$(ps -eo stat=,args= 2>/dev/null | awk -v re="$AV_PROC_REGEX" '$1!~/^[ZT]/{n=$2; sub(".*/","",n); if(tolower(n)~tolower(re)) print n}' | sort -u | paste -sd' ')
+if pkg_ok "$AV_PKG"; then
+    AVV=$(rpm -q -- "$AV_PKG" 2>/dev/null | head -1)
+    if svc_active "$AV_PKG"; then
+        if svc_enabled "$AV_PKG"; then done_item "1.12" "Trend 防毒" PASS "$AVV 已安裝、服務執行中、開機自啟" "已安裝且執行中" ""
+        else done_item "1.12" "Trend 防毒" WARN "$AVV 執行中，但沒設開機自啟（重開機後防毒不會起來）" "已安裝且執行中、開機自啟" "# 人工：確認後 systemctl enable $AV_PKG"; fi
+    else done_item "1.12" "Trend 防毒" FAIL "$AVV 已安裝，但服務 $AV_PKG 沒在跑" "已安裝且執行中" "# 人工：確認不是複製範本未重新註冊、也沒有他牌防毒在跑後 systemctl enable --now $AV_PKG"; fi
+elif [[ -n $AVP ]]; then done_item "1.12" "Trend 防毒" WARN "沒裝 $AV_PKG，但認到防毒程序：$AVP（請確認是否公司核可的防毒）" "已安裝且執行中" "# 安裝檔：$AV_INSTALL_HINT"
+else done_item "1.12" "Trend 防毒" FAIL "沒裝 $AV_PKG，也沒認到其他防毒程序" "已安裝且執行中" "# 人工：安裝防毒（rpm -ivh <官方 RPM>）；安裝檔：$AV_INSTALL_HINT"; fi
 
 rpt_item "1.13" "實體機硬體管理 IP 設定"; rpt_cmd "systemd-detect-virt"
 VIRT=$(systemd-detect-virt 2>/dev/null)
@@ -476,6 +864,54 @@ else
     else done_item "1.17" "$SYS_ACCOUNT 不可提權（正式機）" PASS "不能 sudo" "不能 sudo" ""; fi
 fi
 
+# 1.23 臨時安裝帳號（v1.6.10，2026-12-03 裁判附帶條件）：LINUX_init_menu 6) 建的 appinstall＋/etc/sudoers.d/90-appinstall
+#   只查不改。逾期未移除、帳號刪了權限還留著＝FAIL；正式機上還有臨時帳號：到期 >7 天或無到期＝FAIL、≤7 天＝WARN；測試機到期 >31 天或沒設＝WARN
+#   日期一律用「本機日曆日」算（shadow 第 8 欄是 1970-01-01 起的天數；直接拿 epoch/86400 在 UTC+8 的 00:00～07:59 會差一天）
+TA_NAME=${TEMP_ACCT_NAME:-appinstall}; [[ $TA_NAME =~ ^[a-z_][a-z0-9_-]*$ ]] || TA_NAME=appinstall
+TA_SUDO=${TEMP_ACCT_SUDOERS:-/etc/sudoers.d/90-appinstall}; [[ $TA_SUDO =~ ^/etc/sudoers\.d/[A-Za-z0-9_-]+$ ]] || TA_SUDO=/etc/sudoers.d/90-appinstall
+rpt_item "1.23" "臨時安裝帳號（補充）"; rpt_cmd "getent passwd $TA_NAME" "chage -l $TA_NAME" "passwd -S $TA_NAME" "ls -l $TA_SUDO" "grep 到期= $TA_SUDO" "grep -HE '^[[:space:]]*$TA_NAME[[:space:]]' /etc/sudoers /etc/sudoers.d/*"
+TA_FIX="# 人工：用 LINUX_init_menu 6) 設定 → 2 移除臨時安裝帳號（會先備份 sudoers 再鎖帳號）"
+TA_TODAY=$(( $(date -u -d "$(date +%F)" +%s) / 86400 ))
+TA_SEXIST=0; [[ -e $TA_SUDO || -L $TA_SUDO ]] && TA_SEXIST=1
+TA_SNOTE=""; (( TA_SEXIST )) && TA_SNOTE=$(grep -o '到期=[0-9-]*' "$TA_SUDO" 2>/dev/null | head -1)
+# 其他 sudoers 檔裡直接寫這個帳號名的授權行（不含註解）
+TA_OTHER=$(grep -lE "^[[:space:]]*$TA_NAME[[:space:]]" /etc/sudoers /etc/sudoers.d/* 2>/dev/null | grep -vxF -- "$TA_SUDO" | paste -sd' ')
+if ! getent passwd "$TA_NAME" >/dev/null 2>&1; then
+    if (( TA_SEXIST )) || [[ -n $TA_OTHER ]]; then
+        TA_LEFTF="$( (( TA_SEXIST )) && echo "$TA_SUDO" ) $TA_OTHER"; TA_LEFTF=${TA_LEFTF% }
+        done_item "1.23" "臨時安裝帳號（補充）" FAIL "$TA_NAME 帳號已刪，但權限設定還在：${TA_LEFTF# }${TA_SNOTE:+（$TA_SNOTE）}；之後有人建同名帳號就直接有 root 權限" "沒有臨時帳號、沒有殘留權限設定" "# 人工：確認後先備份再刪（cp -p <檔> /root/），其他檔用 visudo -f 刪掉 $TA_NAME 那行，最後 visudo -c"
+    else done_item "1.23" "臨時安裝帳號（補充）" PASS "沒有 $TA_NAME 帳號、沒有殘留權限設定" "沒有臨時帳號" ""; fi
+else
+    TA_SH=$(getent shadow "$TA_NAME" 2>/dev/null)
+    if [[ -z $TA_SH ]]; then
+        done_item "1.23" "臨時安裝帳號（補充）" WARN "$TA_NAME 帳號存在，但讀不到本機 shadow（可能是 LDAP／AD 帳號），到期日與鎖定無法判斷，請人工確認" "臨時帳號依規定到期移除" "$TA_FIX"
+    else
+    TA_EXP=$(cut -d: -f8 <<<"$TA_SH"); TA_PW=$(cut -d: -f2 <<<"$TA_SH")
+    TA_LOCK=0; [[ $TA_PW == '!'* || $TA_PW == '*'* ]] && TA_LOCK=1
+    TA_GRP=$(id -nG "$TA_NAME" 2>/dev/null | tr ' ' '\n' | grep -Ex 'wheel|sudo|admin' | paste -sd' ')
+    TA_PRIV=""; (( TA_SEXIST )) && TA_PRIV+="$TA_SUDO "; [[ -n $TA_OTHER ]] && TA_PRIV+="$TA_OTHER "; [[ -n $TA_GRP ]] && TA_PRIV+="群組 $TA_GRP "
+    TA_PRIV=${TA_PRIV% }
+    if [[ $TA_EXP =~ ^[0-9]+$ ]]; then
+        TA_EXP=$(( 10#$TA_EXP ))
+        if (( TA_EXP == 0 )); then TA_EXPD="已停用（chage -E 0）"; TA_LEFT=-1
+        else TA_EXPD=$(date -u -d "@$(( TA_EXP * 86400 ))" +%F 2>/dev/null); TA_LEFT=$(( TA_EXP - TA_TODAY )); fi
+    else TA_EXPD=""; TA_LEFT=""; fi
+    TA_DESC="$TA_NAME 帳號存在；到期日：${TA_EXPD:-沒設}${TA_SNOTE:+（權限檔記 $TA_SNOTE）}；$( (( TA_LOCK )) && echo 密碼已鎖 || echo 密碼沒鎖 )${TA_PRIV:+；權限還在：$TA_PRIV}"
+    if [[ -n $TA_LEFT ]] && (( TA_LEFT <= 0 )); then
+        TA_PAST=""; (( TA_EXP > 0 )) && { (( TA_LEFT == 0 )) && TA_PAST="今天到期" || TA_PAST="已過期 $(( -TA_LEFT )) 天"; }
+        if (( ! TA_LOCK )) || [[ -n $TA_PRIV ]]; then done_item "1.23" "臨時安裝帳號（補充）" FAIL "${TA_PAST:-已停用}卻沒移除乾淨：$TA_DESC" "到期就移除（鎖帳號＋刪權限）" "$TA_FIX"
+        else done_item "1.23" "臨時安裝帳號（補充）" WARN "${TA_PAST:-已停用}，已鎖且無權限：$TA_DESC；用不到了可刪除" "到期就移除" "# 人工：確認不再需要後 userdel $TA_NAME（家目錄先封存）"; fi
+    elif [[ $GOLIVE_ENV != UAT ]]; then
+        if [[ -z $TA_LEFT ]] || (( TA_LEFT > 7 )); then done_item "1.23" "臨時安裝帳號（補充）" FAIL "正式機臨時帳號最多 7 天：$TA_DESC" "正式機上線前移除，或到期 ≤7 天" "$TA_FIX"
+        else done_item "1.23" "臨時安裝帳號（補充）" WARN "正式機上還有臨時帳號（$TA_LEFT 天後到期），上線前請移除：$TA_DESC" "正式機上線前移除" "$TA_FIX"; fi
+    else
+        if [[ -z $TA_LEFT ]]; then done_item "1.23" "臨時安裝帳號（補充）" WARN "測試機臨時帳號沒設到期日：$TA_DESC" "設到期日（最多 1 個月）" "# 人工：chage -E <YYYY-MM-DD> $TA_NAME"
+        elif (( TA_LEFT > 31 )); then done_item "1.23" "臨時安裝帳號（補充）" WARN "測試機臨時帳號到期日超過 1 個月（$TA_LEFT 天後）：$TA_DESC" "最多 1 個月" "# 人工：chage -E <YYYY-MM-DD> $TA_NAME"
+        else done_item "1.23" "臨時安裝帳號（補充）" INFO "測試機臨時帳號，$TA_LEFT 天後到期：$TA_DESC" "到期就移除" ""; fi
+    fi
+    fi
+fi
+
 rpt_item "1.18" "SUID shell（補充，SOP STEP 16）"; rpt_cmd "ls -l ${SUID_SHELL@Q}"
 if [[ -u $SUID_SHELL ]]; then done_item "1.18" "SUID shell（補充）" PASS "$SUID_SHELL 有 SUID" "依 SOP STEP 16" ""
 elif [[ -e $SUID_SHELL ]]; then done_item "1.18" "SUID shell（補充）" INFO "$SUID_SHELL 存在但無 SUID" "依 SOP" ""
@@ -497,10 +933,20 @@ elif command -v postconf >/dev/null; then
     else done_item "1.21" "MAIL 轉送主機（補充）" WARN "relayhost=${RH:-未設}" "$SMTP_SERVER" ""; fi
 else done_item "1.21" "MAIL 轉送主機（補充）" INFO "未裝 postfix（不寄信可忽略）" "$SMTP_SERVER" ""; fi
 
-rpt_item "1.22" "EDR（補充）"; rpt_cmd "ps -eo comm | grep -Ei 'edr|xdr|tmxbc|falcon|cbagent|sentinel|cyber' | sort -u"
-EDR=$(ps -eo comm 2>/dev/null | grep -Ei 'edr|xdr|tmxbc|falcon|cbagent|sentinel|cyber' | sort -u | xargs)
-if [[ -n $EDR ]]; then done_item "1.22" "EDR（補充）" PASS "$EDR" "執行中" ""
-else done_item "1.22" "EDR（補充）" WARN "沒認出 EDR 程序" "執行中" ""; fi
+# 1.22 EDR：程式位置 EDR_BIN、程序名 EDR_PROC、舊 EDR 套件 EDR_OLD_PKG 都在 golive_site.conf 設定（公開版無預設）
+rpt_item "1.22" "EDR（補充）"; rpt_cmd "ls -l $EDR_BIN" "pgrep -ax $EDR_PROC" "rpm -q $EDR_OLD_PKG"
+EDR_OLD=""; [[ -n $EDR_OLD_PKG ]] && pkg_ok "$EDR_OLD_PKG" && EDR_OLD="；舊 EDR $EDR_OLD_PKG 還裝著"
+if [[ -z $EDR_PROC || -z $EDR_BIN ]]; then
+    done_item "1.22" "EDR（補充）" WARN "未設定 EDR_PROC／EDR_BIN（golive_site.conf），無法判斷" "EDR 執行中" "# 人工：在 golive_site.conf 填 EDR_PROC=\"<程序名>\" 與 EDR_BIN=\"<程式完整路徑>\" 後重跑"
+elif [[ -x $EDR_BIN ]] && pgrep -x "$EDR_PROC" >/dev/null 2>&1; then
+    if [[ -n $EDR_OLD ]]; then done_item "1.22" "EDR（補充）" WARN "$EDR_PROC 執行中$EDR_OLD" "$EDR_PROC 執行中" "# 人工：確認後移除舊 EDR（rpm -e $EDR_OLD_PKG）"
+    else done_item "1.22" "EDR（補充）" PASS "$EDR_PROC 執行中" "$EDR_PROC 執行中" ""; fi
+elif [[ -e $EDR_BIN ]]; then
+    EDR_RI=$(edr_install_cmd --force); [[ $EDR_RI == bash\ * ]] || EDR_RI="取得安裝檔 $EDR_INSTALLER 後加 --force 重裝（見 SOP 1.22）"
+    done_item "1.22" "EDR（補充）" FAIL "有 $EDR_BIN 但 $EDR_PROC 沒在跑$EDR_OLD" "$EDR_PROC 執行中" "# 人工：systemctl start $EDR_PROC；起不來就重裝：$EDR_RI"
+else
+    done_item "1.22" "EDR（補充）" FAIL "沒裝（找不到 $EDR_BIN）$EDR_OLD" "$EDR_PROC 執行中" "$(edr_install_cmd)"
+fi
 }
 
 # ============================================================
@@ -522,10 +968,10 @@ if svc_active auditd; then
     if [[ $NR -gt 0 ]]; then done_item "2.2" "auditd" PASS "執行中, $NR 條規則" "執行中+規則" ""
     else done_item "2.2" "auditd" WARN "執行中, 0 條規則" "執行中+規則" ""; fi
 else done_item "2.2" "auditd" FAIL "未執行" "執行中" "$PKG_INSTALL $( [[ $OS_FAMILY == deb ]] && echo auditd || echo audit ) && systemctl enable --now auditd"; fi
-rpt_cmd "grep -E 'HIST(SIZE|FILESIZE|TIMEFORMAT)' $BASHRC /etc/profile /etc/profile.d/*.sh"
-HTF=$(grep -lE '^\s*(export\s+)?HISTTIMEFORMAT=' "$BASHRC" /etc/profile /etc/profile.d/*.sh 2>/dev/null | head -1)
-if [[ -n $HTF ]]; then done_item "2.2" "指令歷史帶時間（SOP STEP 20）" PASS "$HTF 已設 HISTTIMEFORMAT" "已設" ""
-else done_item "2.2" "指令歷史帶時間（SOP STEP 20）" FAIL "未設" "HISTTIMEFORMAT='%F %T '" "printf '%s\n' 'HISTSIZE=5000' 'HISTFILESIZE=5000' \"HISTTIMEFORMAT='%F %T '\" >> $BASHRC"; fi
+rpt_cmd "grep -E 'HIST(SIZE|FILESIZE|TIMEFORMAT)' $BASHRC /etc/profile /etc/profile.d/*.sh" "ls -l $CMDLOG_PROFILE $CMDLOG_RSYS $CMDLOG_ROT $CMDLOG_FILE" "conf_lines /etc/rsyslog.conf /etc/rsyslog.d/*.conf | grep local6" "tail -3 $CMDLOG_FILE"
+CLM=$(cmdlog_status)
+if [[ -z $CLM ]]; then done_item "2.2" "指令歷史／每個人的指令紀錄（SOP STEP 20）" PASS "history 帶時間即時寫入；每個指令寫進 $CMDLOG_FILE（保留 $CMDLOG_KEEP_DAYS 天），測試訊息有寫進去" "設定在＋有在寫" ""
+else done_item "2.2" "指令歷史／每個人的指令紀錄（SOP STEP 20）" FAIL "缺：$CLM" "設定在＋有在寫" "bash '$SELF' --install-cmdlog"; fi
 
 na_item "2.3" "進階安全性 Windows 防火牆" "Windows 項目"
 na_item "2.4" "Windows update 設定／最新更新" "Windows 項目"
@@ -783,6 +1229,7 @@ done_item "7.4" "硬體資訊" INFO "CPU ${CPU_N:-?} 核（${CPU_M:-型號不明
 write_outputs() {
 {
     echo "伺服器上線前檢查 Review — ${HOST} — $(date '+%F %T')"
+    ticket_text
     echo "OS: ${OS_NAME} (family=${OS_FAMILY})"; echo
     printf "%-6s %-24s %-5s %-44s %s\n" "項次" "說明" "狀態" "現行值" "基準"
     printf '%.0s-' {1..110}; echo
@@ -818,21 +1265,146 @@ write_outputs() {
 { echo; echo "==================== 判定總表 ===================="; cat "$REV"; } >> "$RPT"
 write_html
 chmod 600 "$RPT" "$REV" "$FIX" "$HTML"
-TGZ="$OUT_DIR/GoLive_${HOST}_${DATE}.tar.gz"
-if tar -czf "$TGZ" -C "$OUT_DIR" "$(basename "$RPT")" "$(basename "$REV")" "$(basename "$FIX")" "$(basename "$HTML")" 2>/dev/null; then
+TGZ="$OUT_DIR/GoLive_${HOST}_${DATE}${FTAG}.tar.gz"
+if tar -czf "$TGZ" -C "$OUT_DIR" "$(basename "$RPT")" "$(basename "$REV")" "$(basename "$FIX")" "$(basename "$HTML")" ${SCJ:+"$(basename "$SCJ")"} 2>/dev/null; then
     chmod 600 "$TGZ"
-else echo -e "${C_R}壓縮失敗，四個檔案仍在 $OUT_DIR${C_0}"; fi
+else echo -e "${C_R}壓縮失敗，四個檔案仍在 $OUT_DIR${C_0}"; rm -f "$TGZ"; fi
 
 echo
 echo -e "${C_B}統計${C_0}  ${C_G}PASS $CNT_PASS${C_0}  ${C_R}FAIL $CNT_FAIL${C_0}  ${C_Y}WARN $CNT_WARN${C_0}  ${C_C}INFO $CNT_INFO${C_0}  N/A $CNT_NA"
+echo -e "$(ticket_text)"
 echo -e "產出：${C_Y}$OUT_DIR${C_0}"
 echo -e "HTML 報告：${C_Y}$HTML${C_0}（下載到電腦用瀏覽器開）"
+write_sums "$TGZ" "$RPT" "$REV" "$FIX" "$HTML" ${SCJ:+"$SCJ"}
 }
 
 # ============================================================
 # HTML 報告（版面比照 SOP 附錄 C 勾選表；單一檔、不連外網）
 # ============================================================
 h_esc() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'; }
+# 第 7 頁主機概況＋第 8 頁需求單（v1.6.8）：讀 #scj（JSON）與 #reqd，全部用 esc()／textContent 輸出
+sc_html_js() {
+cat <<'H3'
+<script>
+(function(){
+var G=window.GL||{};var $=function(s,r){return (r||document).querySelector(s)},$$=function(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s))};
+var esc=function(s){var d=document.createElement('div');d.textContent=s==null?'':String(s);return d.innerHTML.replace(/"/g,'&quot;').replace(/'/g,'&#39;')};
+var show=G.show||function(p){$$('nav button').forEach(function(b){b.classList.toggle('on',b.dataset.p===p)});$$('.panel').forEach(function(s){s.classList.toggle('on',s.id===p)})};
+if(!$('nav button[data-p="p1"]')){var eb=$('.hb[class*="env-"]');if(eb)eb.parentNode.removeChild(eb)}
+(function(){if(!G.RQON||!$('#qtb'))return;var RQ=G.RQ,qc=G.qc;var QL={ALL:'全部',FAIL:'不合格',WARN:'注意',PASS:'合格'};
+ $('#qcards').innerHTML=['ALL','FAIL','WARN','PASS'].map(function(k){return '<div class="card" data-s="'+k+'"><div class="n"><span class="st '+k+'">'+QL[k]+'</span> '+(qc[k]||0)+'</div><div class="t">點我篩選 ›</div></div>'}).join('');
+ var QF='ALL',qk='n',qd=1,qo={};
+ function qkey(r,k){if(k==='n')return r.n;if(k==='st')return ['FAIL','WARN','PASS'].indexOf(r.st);return (r[k]||'').toLowerCase()}
+ function qdraw(){$$('#qcards .card').forEach(function(c){c.classList.toggle('on',c.dataset.s===QF)});
+  var rows=RQ.filter(function(r){return QF==='ALL'||r.st===QF}).sort(function(a,b){var x=qkey(a,qk),y=qkey(b,qk);return (x<y?-1:x>y?1:a.n-b.n)*qd}),h='';
+  rows.forEach(function(r){h+='<tr class="row r-'+r.st+'" data-n="'+r.n+'"><td>R'+('0'+r.n).slice(-2)+'</td><td>'+esc(r.spec)+'</td><td>'+esc(r.exp)+'</td><td><span class="st '+esc(r.st)+'">'+esc(QL[r.st]||r.st)+'</span></td><td>'+esc(r.val)+'</td></tr>';
+   if(qo[r.n])h+='<tr class="det"><td></td><td colspan="4">'+(r.ev?'<b>檢查指令與輸出</b><pre>'+esc(r.ev)+'</pre>':'')+(r.fix?'<b>建議</b><div class="fix">'+esc(r.fix)+'</div>':'')+'</td></tr>'});
+  $('#qtb tbody').innerHTML=h||'<tr><td colspan="5">沒有符合的項目</td></tr>';
+  $$('#qtb tr.row').forEach(function(tr){tr.onclick=function(){var n=+tr.dataset.n;qo[n]=!qo[n];qdraw()}});
+  $$('#qtb th').forEach(function(th){th.className=th.dataset.k===qk?(qd===1?'asc':'desc'):''})}
+ $$('#qcards .card').forEach(function(c){c.onclick=function(){QF=c.dataset.s;qdraw()}});
+ $$('#qtb th').forEach(function(th){th.onclick=function(){if(qk===th.dataset.k)qd=-qd;else{qk=th.dataset.k;qd=1}qdraw()}});
+ qdraw();
+ var vs=$('#verdict .vsub');if(vs){var s=document.createElement('span');s.textContent='需求單軟體 '+RQ.length+' 筆：不合格 '+(qc.FAIL||0)+(G.RQERR?'｜'+G.RQERR:'')+' ›';s.onclick=function(){show('p8');QF=qc.FAIL?'FAIL':'ALL';qdraw();window.scrollTo(0,0)};vs.appendChild(s)}
+})();
+var J=null;try{J=JSON.parse($('#scj').textContent)}catch(e){J=null}
+if(!J||!J.sections){if($('#scnote'))$('#scnote').textContent='這次沒有主機概況資料。';return}
+var S=J.sections;function D(k){return S[k]&&S[k].data?S[k].data:null}
+function L(x){return x&&x.items?x.items:[]}
+function TT(x){return x&&x.items&&x.total>x.items.length?'<p class="note">（共 '+x.total+' 筆，只列前 '+x.items.length+' 筆）</p>':''}
+function mb(v){if(v==null)return '';return v>=1048576?(v/1048576).toFixed(1)+' TB':v>=1024?(v/1024).toFixed(1)+' GB':v+' MB'}
+function ub(p){if(p==null)return '';var c=p>=90?' r':p>=80?' y':'';return '<div class="ub'+c+'"><div class="bb"><i style="width:'+Math.min(+p,100)+'%"></i></div><b>'+(+p)+'%</b></div>'}
+function d2s(d){return d==null?'':new Date(d*86400000).toISOString().slice(0,10)}
+var hw=D('hw')||{},os=D('os')||{},dk=D('disk')||{},nt=D('net')||{},cr=D('cron')||{},sw=D('sw')||{},sv=D('svc')||{},ac=D('acct')||{};
+var AL=[];function al(tab,view,msg){AL.push({tab:tab,view:view,msg:msg})}
+Object.keys(S).forEach(function(k){if(S[k].status!=='ok')al('!',null,'「'+k+'」收集不完整：'+(S[k].error||S[k].status))});
+L(dk.fs).forEach(function(f){if(f.pct>=90)al('D','fs',f.mount+' 使用 '+f.pct+'%');if(f.ipct>=90)al('D','fs',f.mount+' inode 使用 '+f.ipct+'%')});
+L(dk.fstab_unmounted).forEach(function(f){al('D','fstab','fstab 有寫但沒掛上：'+f.mount+'（'+f.src+'）')});
+if(dk.multipath&&dk.multipath.failed>0)al('D','mp','多路徑有 '+dk.multipath.failed+' 條路徑失效');
+L(dk.hba).forEach(function(h){if(h.state&&!/online/i.test(h.state))al('D','mp','HBA '+h.host+' 狀態 '+h.state)});
+L(nt.ifaces).forEach(function(i){if(i.ipv4&&i.state&&i.state!=='up'&&i.state!=='unknown')al('N','if','網卡 '+i.name+' 有 IP 但狀態 '+i.state)});
+(nt.bonds||[]).forEach(function(b){(b.slaves||[]).forEach(function(s){if(s.mii!=='up')al('N','bond','bonding '+b.name+' 成員 '+s.name+' MII '+s.mii)})});
+L(sw.certs).forEach(function(c){if(c.days!=null&&c.days<30)al('W','cert','憑證'+(c.days<0?'已過期：':' '+c.days+' 天後到期：')+c.file)});
+L(sv.failed).forEach(function(f){al('W','svc','服務失敗：'+f.unit)});
+var nop=L(ac.sudo).filter(function(s){return /NOPASSWD/.test(s.flag)});if(nop.length)al('A','sudo','sudo 免密碼規則 '+nop.length+' 條');
+L(ac.users).forEach(function(u){if(u.login&&u.pw==='empty')al('A','user','可登入帳號 '+u.name+' 沒有密碼');if(u.uid===0&&u.name!=='root')al('A','user','UID 0 的非 root 帳號：'+u.name)});
+var TABS=[['H','硬體系統'],['D','磁碟儲存'],['N','網路防火牆'],['W','軟體服務'],['C','排程'],['A','帳號 sudo'],['!','注意事項']];
+var VIEWS={H:[['hw','硬體與系統']],D:[['fs','檔案系統'],['blk','區塊裝置'],['lvm','LVM'],['netfs','NFS／CIFS'],['mp','多路徑／HBA'],['fstab','fstab 沒掛上']],
+ N:[['if','網卡'],['bond','Bonding'],['lis','監聽埠'],['peer','連線對象'],['rt','路由／DNS'],['fw','防火牆']],
+ W:[['ag','常用軟體'],['java','Java'],['cert','憑證'],['svc','服務']],C:[['cron','排程與熱度圖'],['timer','systemd timer'],['per','cron.daily 等']],
+ A:[['user','帳號'],['sudo','sudo 設定']],'!':[['al','注意事項']]};
+var tab='H',view='hw',ST={},hourSel=null,W='r-WARN';
+function cntTab(t){return AL.filter(function(a){return a.tab===t}).length}
+function tbl(id,cols,rows,pfx,det,rowCls){var s=ST[id]||(ST[id]={k:'n',d:1,o:{}});rows.forEach(function(r,i){if(r._n==null)r._n=i+1});
+ var rs=rows.slice().sort(function(a,b){var x,y;if(s.k==='n'){x=a._n;y=b._n}else{x=a[s.k];y=b[s.k];if(typeof x!=='number'||typeof y!=='number'){x=x==null?'':String(x).toLowerCase();y=y==null?'':String(y).toLowerCase()}}return (x<y?-1:x>y?1:a._n-b._n)*s.d});
+ var h='<div class="tw"><table data-t="'+id+'"><thead><tr><th data-k="n">編號</th>'+cols.map(function(c){return '<th data-k="'+c[0]+'">'+c[1]+'</th>'}).join('')+'</tr></thead><tbody>';
+ rs.forEach(function(r){var cl=rowCls?rowCls(r):'';h+='<tr class="row'+(cl?' '+cl:'')+'" data-n="'+r._n+'"><td>'+pfx+('00'+r._n).slice(-3)+'</td>'+cols.map(function(c){return '<td>'+(c[2]?c[2](r):esc(r[c[0]]))+'</td>'}).join('')+'</tr>';
+  if(det&&s.o[r._n])h+='<tr class="det"><td></td><td colspan="'+cols.length+'">'+det(r)+'</td></tr>'});
+ h+=(rs.length?'':'<tr><td colspan="'+(cols.length+1)+'">沒有資料</td></tr>')+'</tbody></table></div>';return h}
+function bindT(id){var s=ST[id],t=$('#scbody table[data-t="'+id+'"]');if(!t)return;
+ $$('th',t).forEach(function(th){th.className=th.dataset.k===s.k?(s.d===1?'asc':'desc'):'';th.onclick=function(){if(s.k===th.dataset.k)s.d=-s.d;else{s.k=th.dataset.k;s.d=1}render()}});
+ $$('tr.row',t).forEach(function(tr){tr.onclick=function(){if(view==='al'){var a=AL[+tr.dataset.n-1];if(a&&a.view)go(a.tab,a.view);return}var n=+tr.dataset.n;s.o[n]=!s.o[n];render()}})}
+function hrs(sc){var w=(sc||'').trim().split(/\s+/);if(/^@/.test(w[0])){var m={'@hourly':'hf','@reboot':'boot','@daily':[0],'@midnight':[0],'@weekly':[0],'@monthly':[0],'@yearly':[0],'@annually':[0]};return m[w[0]]||'x'}
+ if(w.length<5)return 'x';var h=w[1],mi=w[0];if(h==='*')return 'hf';var out={},ok=true;
+ h.split(',').forEach(function(p){var st=1,m=p.match(/^(.*)\/(\d+)$/);if(m){p=m[1];st=+m[2]||1}var a,b;if(p==='*'){a=0;b=23}else if(/^\d+-\d+$/.test(p)){a=+p.split('-')[0];b=+p.split('-')[1]}else if(/^\d+$/.test(p)){a=+p;b=m?23:+p}else{ok=false;return}for(var x=a;x<=b&&x<24;x+=st)out[x]=1});
+ if(!ok)return 'x';var r=Object.keys(out).map(Number);if(r.length>=24&&/^\*|\//.test(mi))return 'hf';return r.length?r:'x'}
+var CE=L(cr.entries);CE.forEach(function(e,i){e._n=i+1;e._h=hrs(e.sched);e.kind=Array.isArray(e._h)?e._h.join(','):e._h==='hf'?'每小時以上':e._h==='boot'?'開機時':'看不懂'});
+function viewHTML(){var h='';
+ if(view==='hw'){var rows=[['CPU',hw.cpu_model],['CPU 數量',(hw.sockets||'?')+' 顆 × '+(hw.cores_per_socket||'?')+' 核 × '+(hw.threads_per_core||'?')+' 執行緒 ＝ '+(hw.cpus||'?')+' 個邏輯 CPU'],['記憶體','總共 '+mb(hw.mem_total_mb)+'，可用 '+mb(hw.mem_avail_mb)],['Swap','總共 '+mb(hw.swap_total_mb)+'，剩 '+mb(hw.swap_free_mb)],['虛擬化',(hw.virt==='none'?'實體機':hw.virt||'')+(hw.hypervisor?'（'+hw.hypervisor+'）':'')],['廠牌／型號／序號',[hw.vendor,hw.product,hw.serial].filter(Boolean).join('／')],
+  ['作業系統',os.name],['核心',os.kernel],['開機時間（UTC）',os.boot_time],['已開機',os.uptime_days!=null?os.uptime_days+' 天':''],['SELinux',os.selinux],['最後一次更新套件（UTC）',os.last_patch],['已裝套件數',os.packages],['訂閱／Satellite',os.subscription],['時區',os.timezone],
+  ['主機識別','machine-id '+(J.host.machine_id||'')+'；FQDN '+(J.host.fqdn||'')+'；IP '+(J.host.ips||'')],['收集時間',J.collected_at+'（UTC），花 '+J.duration_sec+' 秒；schema '+J.schema_version]].map(function(x){return {k:x[0],v:x[1]==null?'':String(x[1])}});
+  h=tbl('hw',[['k','項目'],['v','值']],rows,'H')}
+ else if(view==='fs')h=tbl('fs',[['mount','掛載點'],['dev','裝置'],['type','類型'],['size_mb','大小',function(r){return mb(r.size_mb)}],['used_mb','已用',function(r){return mb(r.used_mb)}],['avail_mb','可用',function(r){return mb(r.avail_mb)}],['pct','使用率',function(r){return ub(r.pct)}],['ipct','inode',function(r){return ub(r.ipct)}]],L(dk.fs),'DF',null,function(r){return r.pct>=90||r.ipct>=90?W:''})+TT(dk.fs);
+ else if(view==='blk')h=tbl('blk',[['name','名稱'],['type','類型'],['size_mb','大小',function(r){return mb(r.size_mb)}],['fstype','檔案系統'],['mountpoint','掛載點'],['pkname','上層']],L(dk.blk),'DB')+TT(dk.blk);
+ else if(view==='lvm')h='<h4>Volume Group</h4>'+tbl('vg',[['vg','VG'],['size_mb','大小',function(r){return mb(r.size_mb)}],['free_mb','剩餘',function(r){return mb(r.free_mb)}],['pvs','PV 數'],['lvs','LV 數']],L(dk.vg),'DV')+'<h4>Logical Volume</h4>'+tbl('lv',[['lv','LV'],['vg','VG'],['size_mb','大小',function(r){return mb(r.size_mb)}],['attr','屬性']],L(dk.lv),'DL');
+ else if(view==='netfs')h=tbl('netfs',[['src','來源'],['mount','掛載點'],['type','類型'],['opts','選項（密碼已遮）']],L(dk.netfs),'DN');
+ else if(view==='mp')h='<p>'+(dk.multipath?'多路徑：'+dk.multipath.devices+' 個裝置、'+dk.multipath.paths+' 條路徑、失效 <b>'+dk.multipath.failed+'</b> 條':'沒有安裝 multipath')+'</p>'+tbl('hba',[['host','HBA'],['wwpn','WWPN'],['state','狀態'],['speed','速度']],L(dk.hba),'DH',null,function(r){return r.state&&!/online/i.test(r.state)?W:''});
+ else if(view==='fstab')h=tbl('fstab',[['mount','掛載點'],['src','來源'],['type','類型']],L(dk.fstab_unmounted),'DT',null,function(){return W});
+ else if(view==='if')h=tbl('if',[['name','網卡'],['state','狀態'],['ipv4','IPv4'],['mac','MAC'],['speed_mbps','速度 Mbps'],['duplex','雙工'],['mtu','MTU'],['master','屬於'],['kind','種類'],['rx_err','收錯誤'],['tx_err','送錯誤'],['rx_drop','收丟棄'],['tx_drop','送丟棄']],L(nt.ifaces),'NI',null,function(r){return r.ipv4&&r.state!=='up'&&r.state!=='unknown'?W:''});
+ else if(view==='bond'){var br=[];(nt.bonds||[]).forEach(function(b){(b.slaves||[]).forEach(function(s){br.push({bond:b.name,mode:b.mode,slave:s.name,mii:s.mii})});if(!(b.slaves||[]).length)br.push({bond:b.name,mode:b.mode,slave:'',mii:''})});
+  h=tbl('bond',[['bond','Bond'],['mode','模式'],['slave','成員'],['mii','MII 狀態']],br,'NB',null,function(r){return r.mii&&r.mii!=='up'?W:''})}
+ else if(view==='lis')h=tbl('lis',[['proto','協定'],['addr','位址'],['port','埠'],['proc','程式']],L(nt.listen),'NL')+TT(nt.listen);
+ else if(view==='peer')h='<p class="note">當下已建立的 TCP 連線（不含本機 127.x），依「方向＋對象」彙總。in＝別台連進本機的服務埠；out＝本機連出去。只是這一刻的快照，偶發連線會漏。</p>'+tbl('peer',[['dir','方向'],['local_port','本機埠'],['remote','對方 IP'],['remote_port','對方埠'],['count','連線數']],L(nt.peers),'NP')+TT(nt.peers);
+ else if(view==='rt')h='<h4>DNS</h4><p>nameserver：'+esc(((nt.dns||{}).nameservers||[]).join('、'))+'；search：'+esc((nt.dns||{}).search||'')+'</p><h4>路由</h4>'+tbl('rt',[['r','路由']],L(nt.routes).map(function(x){return {r:x}}),'NR');
+ else if(view==='fw'){var f=nt.firewall||{};h=tbl('fw',[['k','項目'],['v','值']],[{k:'firewalld',v:f.firewalld||'沒有'},{k:'預設 zone',v:f.zone||''},{k:'nftables 規則數（約）',v:f.nft_rules==null?'沒有 nft':String(f.nft_rules)},{k:'iptables -A 規則數',v:f.iptables_rules==null?'沒有 iptables':String(f.iptables_rules)},{k:'iptables 預設政策',v:f.iptables_policy||''}],'NF')+(f.list_all?'<h4>firewall-cmd --list-all</h4><pre>'+esc(f.list_all)+'</pre>':'')}
+ else if(view==='ag')h=tbl('ag',[['name','軟體'],['installed','已安裝套件與版本',function(r){return esc(r.installed||'沒有')}],['running','程序',function(r){return r.running==null?'（不看）':r.running?'執行中':'沒在跑'}]],(sw.agents||[]),'WA',null,function(r){return r.installed&&r.running===false?W:''})+'<p class="note">Python：'+esc(sw.python||'沒有')+'。清單可在 golive_site.conf 的 SC_AGENTS 增減。</p>';
+ else if(view==='java')h='<p>JAVA_HOME（系統設定檔）：'+esc(sw.java_home||'沒有設定')+'</p>'+tbl('java',[['path','java 執行檔'],['home','Java 目錄'],['version','版本'],['cacerts','cacerts 位置']],(sw.java||[]),'WJ')+'<p class="note">只找常見路徑（/usr/lib/jvm、/usr/java、/opt、/app*、/u01），不全碟掃。</p>';
+ else if(view==='cert')h='<h4>系統 CA 信任庫</h4>'+tbl('cab',[['path','檔案'],['count','憑證數']],L(sw.ca_bundles),'WB')+'<h4>自訂 CA 與服務憑證</h4>'+tbl('cert',[['kind','來源',function(r){return esc({anchor:'自訂 CA',server:'憑證目錄',web:'Web 設定引用'}[r.kind]||r.kind)}],['file','檔案'],['subject','主旨'],['not_after','到期（UTC）'],['days','剩幾天']],L(sw.certs),'WC',null,function(r){return r.days!=null&&r.days<30?W:''});
+ else if(view==='svc')h='<h4>失敗的服務</h4>'+tbl('failed',[['unit','服務'],['desc','說明']],L(sv.failed),'WF',null,function(){return W})+'<h4>執行中（'+((sv.running||{}).total||0)+'）與開機啟動（'+((sv.enabled||{}).total||0)+'）</h4>'+tbl('svcl',[['u','服務'],['run','執行中'],['en','開機啟動']],SVL,'WS');
+ else if(view==='cron'){var hc=[],i;for(i=0;i<24;i++)hc[i]=0;var hf=0,ot=0;CE.forEach(function(e){if(Array.isArray(e._h))e._h.forEach(function(x){hc[x]++});else if(e._h==='hf')hf++;else ot++});var mx=Math.max.apply(null,hc.concat([1]));
+  h='<p class="hlab">24 小時排程熱度（只算有指定小時的排程；點格子篩出那個小時會跑的）。每小時以上的高頻排程 <b>'+hf+'</b> 筆、開機時／看不懂的 '+ot+' 筆不畫進格子；沒算星期與日期限制。</p><div class="heat">'+hc.map(function(c,i){var a=c/mx;return '<div data-h="'+i+'" class="'+(hourSel===i?'on':'')+'" style="background:rgba(12,107,55,'+(c?0.12+a*0.8:0).toFixed(2)+');color:'+(a>0.55?'#fff':'#1f2d27')+'"><b>'+c+'</b>'+i+' 時</div>'}).join('')+'</div>'+(hourSel!=null?'<p><button class="chip" id="hclr">只看 '+hourSel+' 時 ✕</button></p>':'');
+  var rows=CE.filter(function(e){return hourSel==null||(Array.isArray(e._h)&&e._h.indexOf(hourSel)>=0)});
+  h+=tbl('cron',[['user','帳號'],['sched','時間設定'],['kind','會在哪幾點跑'],['cmd','指令（密碼已遮）',function(r){return esc((r.cmd||'').length>90?r.cmd.slice(0,90)+'…':r.cmd)}],['src','來源']],rows,'C',function(r){return '<pre>'+esc(r.src+'\n'+r.sched+'  '+r.cmd)+'</pre>'})+TT(cr.entries)}
+ else if(view==='timer')h=tbl('timer',[['timer','Timer'],['unit','觸發'],['calendar','時間設定'],['next','下次'],['last','上次']],L(cr.timers),'CT');
+ else if(view==='per')h=tbl('per',[['period','週期'],['name','腳本']],L(cr.periodic),'CP');
+ else if(view==='user')h=tbl('user',[['name','帳號'],['uid','UID'],['gid','GID'],['groups','群組'],['shell','Shell'],['login','可登入',function(r){return r.login?'是':''}],['pw','密碼',function(r){return {set:'有設',locked:'鎖定／無',empty:'<span class="tag">空白</span>'}[r.pw]||'讀不到'}],['pw_max','密碼最長天數'],['pw_lastchg_day','上次改密碼',function(r){return d2s(r.pw_lastchg_day)}],['expire_day','帳號到期',function(r){return d2s(r.expire_day)}],['last_login','最後登入']],L(ac.users),'AU',null,function(r){return (r.login&&r.pw==='empty')||(r.uid===0&&r.name!=='root')?W:''})+'<p class="note">直接讀本機 /etc/passwd、group、shadow（不查 AD／LDAP，不輸出密碼雜湊）。</p>';
+ else if(view==='sudo')h=tbl('sudo',[['src','檔案'],['kind','類型',function(r){return esc({rule:'授權',defaults:'Defaults',alias:'別名',include:'引入'}[r.kind]||r.kind)}],['line','設定內容'],['flag','注意',function(r){return r.flag?r.flag.split(' ').map(function(x){return '<span class="tag">'+esc(x)+'</span>'}).join(''):''}]],L(ac.sudo),'AS',null,function(r){return r.flag?W:''})+'<p class="note">逐行列出 /etc/sudoers 與 sudoers.d；NOPASSWD（免密碼）與 ALL（全部指令）標黃，只提醒不判對錯。</p>';
+ else if(view==='al')h=AL.length?'<p class="note">點一列跳到那一項。</p>'+tbl('al',[['tab','分頁',function(r){var t=TABS.filter(function(x){return x[0]===r.tab})[0];return t?esc(t[1]):''}],['msg','注意什麼']],AL,'!',null,function(){return W}):'<p>沒有需要注意的項目。</p>';
+ return h}
+var SVL=(function(){var m={},o=[];L(sv.running).forEach(function(u){m[u]={u:u,run:'是',en:''}});L(sv.enabled).forEach(function(u){(m[u]||(m[u]={u:u,run:'',en:''})).en='是'});Object.keys(m).sort().forEach(function(k){o.push(m[k])});return o})();
+function render(){
+ $('#scsub').innerHTML=TABS.map(function(t){var c=t[0]==='!'?AL.length:cntTab(t[0]);return '<button data-t="'+t[0]+'" class="'+(tab===t[0]?'on':'')+'">'+(t[0]==='!'?'':t[0]+' ')+t[1]+(c?'<span class="bd">'+c+'</span>':'')+'</button>'}).join('');
+ $('#scview').innerHTML=VIEWS[tab].length>1?VIEWS[tab].map(function(v){var c=AL.filter(function(a){return a.tab===tab&&a.view===v[0]}).length;return '<button data-v="'+v[0]+'" class="'+(view===v[0]?'on':'')+'">'+v[1]+(c?' ⚠'+c:'')+'</button>'}).join(''):'';
+ $('#scbody').innerHTML=viewHTML();
+ $$('#scsub button').forEach(function(b){b.onclick=function(){go(b.dataset.t)}});
+ $$('#scview button').forEach(function(b){b.onclick=function(){view=b.dataset.v;render()}});
+ Object.keys(ST).forEach(bindT);
+ $$('#scbody .heat div').forEach(function(d){d.onclick=function(){var x=+d.dataset.h;hourSel=hourSel===x?null:x;render()}});
+ if($('#hclr'))$('#hclr').onclick=function(){hourSel=null;render()};
+ $$('#sccards .card').forEach(function(c){c.classList.toggle('on',c.dataset.t===tab)})}
+function go(t,v){tab=t;view=v||VIEWS[t][0][0];render()}
+var maxfs=L(dk.fs).reduce(function(m,f){return (f.pct||0)>m.pct?f:m},{pct:-1,mount:''});
+var cards=[['!','注意事項',AL.length+' 項',AL.length?'WARN':'PASS'],['H','CPU／記憶體',(hw.cpus||'?')+' CPU／'+mb(hw.mem_total_mb),'INFO'],['D','磁碟最滿'+(maxfs.mount?'（'+maxfs.mount+'）':''),maxfs.pct>=0?maxfs.pct+'%':'—',maxfs.pct>=90?'WARN':'PASS'],['N','網卡／監聽埠',L(nt.ifaces).length+'／'+((nt.listen||{}).total||0),'INFO'],['C','排程',((cr.entries||{}).total||0)+' 筆','INFO'],['A','可登入帳號',L(ac.users).filter(function(u){return u.login}).length+' 個','INFO']];
+$('#sccards').innerHTML=cards.map(function(c){return '<div class="card" data-t="'+c[0]+'" data-s="'+c[3]+'"><div class="n" style="font-size:24px">'+esc(c[2])+'</div><div class="t">'+esc(c[1])+' ›</div></div>'}).join('');
+$$('#sccards .card').forEach(function(c){c.onclick=function(){go(c.dataset.t)}});
+$('#scnote').innerHTML='主機 <b>'+esc(J.host.hostname)+'</b>｜'+esc(os.name||'')+'｜收集 '+esc(J.collected_at)+'（UTC）花 '+esc(J.duration_sec)+' 秒'+(J.host.site?'｜機房 '+esc(J.host.site)+(J.host.zone?'（'+(J.host.zone==='UAT'?'測試':'正式')+'網段）':''):'');
+go(AL.length?'!':'H');
+var vs=$('#verdict .vsub');if(vs&&$('nav button[data-p="p1"]')){var s=document.createElement('span');s.textContent='主機概況注意 '+AL.length+' 項（不影響上線裁定） ›';s.onclick=function(){show('p7');go('!');window.scrollTo(0,0)};vs.appendChild(s)}
+})();
+</script>
+H3
+}
+tkt_html() { if [[ -n $TICKET ]]; then echo "<div class=\"tkt ok\">工單號：$(h_esc "$TICKET")（正式報告）</div>"; else echo "<div class=\"tkt test\">★ 測試報告（非正式，不可當上線證明）｜備註：$(h_esc "$TEST_NOTE")</div>"; fi; }
 write_html() {
     local i ip_now
     ip_now=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src"){print $(i+1); exit}}')
@@ -956,12 +1528,30 @@ ol.list li.more{list-style:none;color:#0C6B37;font-weight:bold}
 .fnote2{background:#FFFBEB;border-left:4px solid #F59E0B;padding:6px 10px;border-radius:8px;margin:4px 0}
 #fcards{grid-template-columns:repeat(5,minmax(0,1fr))}#fcards .card.on,#scards .card.on{outline:3px solid #0C6B37}
 @media print{nav,.filters,.card{display:none}.panel{display:block!important;page-break-after:always}tr.det{display:none}pre{max-height:none}}
+#sccards,#qcards{grid-template-columns:repeat(6,minmax(0,1fr))}#sccards .card.on,#qcards .card.on{outline:3px solid #0C6B37}
+.subnav{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 4px}.subnav button{border:0;border-radius:10px;padding:8px 14px;background:#fff;box-shadow:0 1px 6px rgba(0,0,0,.08);font-weight:bold;cursor:pointer;font-family:inherit;font-size:14px}
+.subnav button.on{background:#0C6B37;color:#fff}.subnav button .bd{display:inline-block;background:#F59E0B;color:#3b2500;border-radius:999px;padding:0 7px;margin-left:6px;font-size:12px}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 10px}.chips button{border:1px solid #b8c7bd;background:#fff;border-radius:999px;padding:4px 12px;cursor:pointer;font-family:inherit;font-size:13px}
+.chips button.on{background:#1f2d27;color:#fff;border-color:#1f2d27}
+.ub{display:flex;align-items:center;gap:6px}.ub .bb{flex:1;height:10px;border-radius:5px;background:#e6ece8;overflow:hidden;min-width:60px}.ub .bb i{display:block;height:100%;background:#0C6B37}
+.ub.y .bb i{background:#F59E0B}.ub.r .bb i{background:#B45309}
+.heat{display:grid;grid-template-columns:repeat(24,minmax(0,1fr));gap:3px;margin:8px 0 4px}.heat div{border-radius:6px;padding:6px 0;text-align:center;font-size:12px;cursor:pointer;border:1px solid #e2e8f0}
+.heat div b{display:block;font-size:14px}.heat div.on{outline:3px solid #0C6B37}.hlab{font-size:12.5px;color:#475569}
+.kvn{color:#64748B;font-size:12px}.tag{display:inline-block;border-radius:6px;padding:0 6px;margin:1px 2px;font-size:12px;font-weight:bold;background:#FEF3C7;color:#78350F}
+@media (max-width:980px){#sccards,#qcards{grid-template-columns:repeat(3,minmax(0,1fr))!important}.heat{grid-template-columns:repeat(12,minmax(0,1fr))}}
+.tkt{padding:9px 28px;font-size:15px;font-weight:700;border-bottom:1px solid #d9e2dc}.tkt.ok{background:#E8F5EC;color:#0C6B37}.tkt.test{background:#FFF4E5;color:#9A3412;font-size:18px}
 </style>
 H1
-    echo "<title>上線前檢查報告 $(h_esc "$HOST") $(h_esc "$DATE")</title></head><body>"
-    echo "<header><h1>伺服器上線前檢查報告</h1><div class=\"sub\">依公司伺服器上線前檢查表（Linux 欄）＋新機安裝 SOP｜檢查工具 v1.6.7</div></header>"
-    echo '<nav><button data-p="p1" class="on">1 結論</button><button data-p="p2">2 勾選表</button><button data-p="p3">3 修正建議</button><button data-p="p4">4 指令紀錄</button><button data-p="p5">5 SOP STEP 01～23</button><button data-p="p6">6 FCB 強化</button></nav><main>'
-    echo '<section id="p1" class="panel on" data-title="1 結論"><div class="info">'
+    echo "<title>$( [[ -n ${SC_ONLY:-} ]] && echo 主機概況 || echo 上線前檢查報告) $(h_esc "$HOST") $(h_esc "$DATE")</title></head><body>"
+    if [[ -n ${SC_ONLY:-} ]]; then
+        echo "<header><h1>伺服器主機概況</h1><div class=\"sub\">Site Check：硬體、磁碟、網路、軟體、排程、帳號（只讀收集，不判上線）｜檢查工具 v1.6.8</div></header>"; tkt_html
+        echo '<nav><button data-p="p7" class="on">主機概況</button></nav><main>'
+        echo '<section id="p1" class="panel" data-title="1 結論"><div class="info">'
+    else
+        echo "<header><h1>伺服器上線前檢查報告</h1><div class=\"sub\">依公司伺服器上線前檢查表（Linux 欄）＋新機安裝 SOP｜檢查工具 v1.6.8</div></header>"; tkt_html
+        echo "<nav><button data-p=\"p1\" class=\"on\">1 結論</button><button data-p=\"p2\">2 勾選表</button><button data-p=\"p3\">3 修正建議</button><button data-p=\"p4\">4 指令紀錄</button><button data-p=\"p5\">5 SOP STEP 01～23</button><button data-p=\"p6\">6 FCB 強化</button><button data-p=\"p7\">7 主機概況</button>$( [[ -n $REQ_FILE ]] && echo '<button data-p="p8">8 需求單軟體</button>')</nav><main>"
+        echo '<section id="p1" class="panel on" data-title="1 結論"><div class="info">'
+    fi
     echo "<div><b>主機名</b>$(h_esc "$HOST")</div><div><b>IP</b>$(h_esc "${ip_now:--}")</div><div><b>機房</b>$(h_esc "${SITE_NAME:-未知（新網段請問網路組）}")</div>"
     echo "<div><b>環境</b>$( [[ $GOLIVE_ENV == UAT ]] && echo 測試（UAT） || echo 正式（PROD） )</div><div><b>OS</b>$(h_esc "$OS_NAME")</div><div><b>檢查時間</b>$(date '+%F %T')</div><div><b>執行帳號</b>$(h_esc "${SUDO_USER:-root}")</div></div>"
     echo '<div id="verdict"></div><div class="cards" id="cards"></div>'
@@ -974,7 +1564,19 @@ H1
     echo '<section id="p4" class="panel" data-title="4 指令紀錄"><p class="note">檢查時實際執行的指令與輸出（SNMP community 已遮罩）。</p><pre id="rawshow"></pre></section>'
     echo "<section id=\"p5\" class=\"panel\" data-title=\"5 SOP STEP 01～23\"><p class=\"note\">逐步對照主機組「[SOP]新機安裝步驟」STEP 01～23，證明這台每一步有沒有做到。本機環境：<b>$( [[ $GOLIVE_ENV == UAT ]] && echo '測試機（UAT）→ 看「測試機要求」欄' || echo '正式機（PROD）→ 看「正式機要求」欄' )</b>。有對應檢查表項次的直接引用該項結果；檢查表沒有、SOP 有明確值的另外驗（不算進檢查表統計）。密碼不比對明文。</p>"
     echo '<div class="cards" id="scards"></div><div class="tw"><table id="stb"><thead><tr><th data-k="n">編號</th><th data-k="step">STEP</th><th data-k="do">SOP 要做什麼</th><th data-k="prod" class="c-prod">正式機要求</th><th data-k="uat" class="c-uat">測試機要求</th><th data-k="ref">對應檢查表</th><th data-k="st">結果</th><th data-k="val">本機情況</th></tr></thead><tbody></tbody></table></div><p class="note">點卡片篩選；點欄位標題排序（再點反向）；點任一列展開本機證據（指令與輸出）。編號 S01～S23 固定不變。「未跑」＝對應的檢查區這次沒勾選。</p></section>'
-    echo '<section id="p6" class="panel" data-title="6 FCB 強化"><p class="note" id="fnote"></p><div class="cards" id="fcards"></div><div class="tw"><table id="ftb"><thead><tr><th data-k="n">編號</th><th data-k="id">FCB 項次</th><th data-k="cat">類別</th><th data-k="name">項目</th><th data-k="st">結果</th><th data-k="note">說明／例外</th></tr></thead><tbody></tbody></table></div><p class="note">點卡片篩選；點欄位標題排序（再點反向）；點任一列展開「① 怎麼檢查 ② 怎麼變更 ③ 怎麼驗證」。編號 F001 起依 FCB 報告順序，固定不變。例外：核准前一律算不合格；核准寫在 golive_site.conf 的 FCB_EXC_APPROVED（主機、OS 版本、簽核單號、核准人、到期日），且要通過本工具的另外驗證。</p></section></main>'
+    echo '<section id="p6" class="panel" data-title="6 FCB 強化"><p class="note" id="fnote"></p><div class="cards" id="fcards"></div><div class="tw"><table id="ftb"><thead><tr><th data-k="n">編號</th><th data-k="id">FCB 項次</th><th data-k="cat">類別</th><th data-k="name">項目</th><th data-k="st">結果</th><th data-k="note">說明／例外</th></tr></thead><tbody></tbody></table></div><p class="note">點卡片篩選；點欄位標題排序（再點反向）；點任一列展開「① 怎麼檢查 ② 怎麼變更 ③ 怎麼驗證」。編號 F001 起依 FCB 報告順序，固定不變。例外：核准前一律算不合格；核准寫在 golive_site.conf 的 FCB_EXC_APPROVED（主機、OS 版本、簽核單號、核准人、到期日），且要通過本工具的另外驗證。</p></section>'
+    echo "<section id=\"p7\" class=\"panel$( [[ -n ${SC_ONLY:-} ]] && echo ' on')\" data-title=\"7 主機概況\"><p class=\"note\" id=\"scnote\"></p><div class=\"cards\" id=\"sccards\"></div><div class=\"subnav\" id=\"scsub\"></div><div class=\"chips\" id=\"scview\"></div><div id=\"scbody\"></div><p class=\"note\">主機概況只是盤點資訊，<b>不影響上線裁定</b>；黃色＝建議注意（磁碟或 inode ≥90%、憑證 30 天內到期、服務失敗、多路徑失效、fstab 沒掛上、sudo 免密碼、可登入帳號沒密碼…）。點卡片或分頁切換；點欄位標題排序（再點反向）；點列展開明細。編號依收集順序固定不變。</p></section>"
+    if [[ -n $REQ_FILE ]]; then
+        echo "<section id=\"p8\" class=\"panel\" data-title=\"8 需求單軟體\"><p class=\"note\">需求單 <b>$(h_esc "$REQ_ID")</b>（清單檔 $(h_esc "$REQ_FILE")）指定的軟體。缺裝或版本不足＝不合格，會讓結論變「不可上線」。不算進檢查表統計。$( [[ -n $REQ_ERR ]] && echo "<br><b style=\"color:#C62828\">$(h_esc "$REQ_ERR")</b>")</p><div class=\"cards\" id=\"qcards\"></div><div class=\"tw\"><table id=\"qtb\"><thead><tr><th data-k=\"n\">編號</th><th data-k=\"spec\">需求單寫的</th><th data-k=\"exp\">要求</th><th data-k=\"st\">結果</th><th data-k=\"val\">本機情況</th></tr></thead><tbody></tbody></table></div><p class=\"note\">點卡片篩選；點欄位標題排序；點列展開指令輸出與建議。編號 R01 起依清單檔順序。本工具不自動安裝。</p></section>"
+    fi
+    echo '</main>'
+    echo "<table id=\"reqd\" data-err=\"$(h_esc "$REQ_ERR")\" data-on=\"$( [[ -n $REQ_FILE ]] && echo 1)\">"
+    for i in "${!Q_SPEC[@]}"; do
+        hv _h1 "${Q_SPEC[$i]}"; hv _h2 "${Q_EXP[$i]}"; hv _h3 "${Q_ST[$i]}"; hv _h4 "${Q_VAL[$i]}"; hv _h5 "${Q_FIX[$i]}"; hv _h6 "${Q_EV[$i]}"
+        echo "<tr><td>$_h1</td><td>$_h2</td><td>$_h3</td><td>$_h4</td><td>$_h5</td><td>$_h6</td></tr>"
+    done
+    echo '</table>'
+    echo '<script type="application/json" id="scj">'; printf '%s\n' "${SC_JSON:-null}"; echo '</script>'
     echo "<table id=\"sopd\" data-env=\"${GOLIVE_ENV:-PROD}\">"
     for i in "${!S_STEP[@]}"; do
         echo "<tr><td>$(h_esc "${S_STEP[$i]}")</td><td>$(h_esc "${S_DO[$i]}")</td><td>$(h_esc "${S_PROD[$i]}")</td><td>$(h_esc "${S_UAT[$i]}")</td><td>$(h_esc "$(sed -E 's/:[^ ]*//g' <<<"${S_REF[$i]}")")</td><td>$(h_esc "${S_ST[$i]}")</td><td>$(h_esc "${S_VAL[$i]}")</td><td>$(h_esc "${S_EV[$i]}")</td></tr>"
@@ -1075,7 +1677,9 @@ var inf={};$$('.info div').forEach(function(d){var b=$('b',d);if(b)inf[b.textCon
 var hb=document.createElement('div');hb.className='hbadges';
 hb.innerHTML='<span class="hb env-'+env+'">'+(env==='UAT'?'測試機 UAT':'正式機 PROD')+'</span>'+['主機名','IP','機房','檢查時間'].map(function(k){return inf[k]?'<span class="hb"><small>'+k+'</small>'+esc(inf[k])+'</span>':''}).join('');
 $('header').appendChild(hb);
-var bad=cnt.FAIL+sc.FAIL,warn=cnt.WARN+sc.WARN+sc.NOTRUN,lv=bad?'ng':warn?'warn':'ok';
+var RQ=$$('#reqd tr').map(function(tr,i){var c=$$('td',tr).map(function(td){return td.textContent});return {n:i+1,spec:c[0],exp:c[1],st:c[2],val:c[3],fix:c[4],ev:c[5]}}),RQON=$('#reqd').getAttribute('data-on')==='1',RQERR=$('#reqd').getAttribute('data-err')||'';
+var qc={ALL:RQ.length,FAIL:0,WARN:0,PASS:0};RQ.forEach(function(r){qc[r.st]=(qc[r.st]||0)+1});
+var bad=cnt.FAIL+sc.FAIL+qc.FAIL,warn=cnt.WARN+sc.WARN+sc.NOTRUN+qc.WARN+(RQON&&RQERR?1:0),lv=bad?'ng':warn?'warn':'ok';
 $('#verdict').innerHTML='<div class="verdict v-'+lv+'"><div class="vbig">'+(bad?'不可上線':warn?'需確認後上線':'可以上線')+'</div><div class="vsub"><span data-go="chk">檢查表：FAIL '+cnt.FAIL+'｜WARN '+cnt.WARN+'｜待人工確認 '+cnt.INFO+' ›</span><span data-go="sop">SOP 23 步：FAIL '+sc.FAIL+'｜WARN '+sc.WARN+(sc.NOTRUN?'｜未跑 '+sc.NOTRUN:'')+' ›</span></div></div>';
 $('#verdict [data-go=chk]').onclick=function(){drill(cnt.FAIL?'FAIL':cnt.WARN?'WARN':'ALL','')};
 $('#verdict [data-go=sop]').onclick=function(){show('p5');SF=sc.FAIL?'FAIL':'ALL';sdraw();window.scrollTo(0,0)};
@@ -1135,9 +1739,12 @@ if(FR.length){var fs=document.createElement('span');fs.textContent='FCB 強化 '
  fs.onclick=function(){show('p6');FF=fc.FAIL?'FAIL':'ALL';fdraw();window.scrollTo(0,0)};$('#verdict .vsub').appendChild(fs)}
 window.addEventListener('beforeprint',function(){CF='';F='ALL';draw();SF='ALL';sdraw();if(typeof fdraw==='function'){FF='ALL';fdraw()}});
 setF('ALL');
+window.GL={$:$,$$:$$,esc:esc,show:show,RQ:RQ,qc:qc,RQON:RQON,RQERR:RQERR};
 })();
-</script></body></html>
+</script>
 H2
+    sc_html_js
+    echo '</body></html>'
 } > "$HTML"
 }
 
@@ -1253,10 +1860,11 @@ chk_sop() {
     else sop_add 18 "authselect 設定（RHEL 步驟）" "RHEL 才適用" "$same" "" NA "Debian 系不適用" ""; fi
     sop_add 19 "audit／rsyslog／faillock／pwquality" "auditd 執行中（SOP 只寫 vi，未寫內容）" "$same" "2.2:auditd"
     x=$(cat "$BASHRC" /etc/profile /etc/profile.d/*.sh 2>/dev/null | grep -vE '^\s*#'); m=""
-    grep -Eq '^\s*(export\s+)?HISTSIZE=.?5000.?(\s|;|$)' <<<"$x" || m+="HISTSIZE=5000 "
-    grep -Eq '^\s*(export\s+)?HISTFILESIZE=.?5000.?(\s|;|$)' <<<"$x" || m+="HISTFILESIZE=5000 "
+    hist_ge() { sed -nE "s/^\s*(export\s+)?$1=[\"']?([0-9]+).*/\2/p" <<<"$x" | awk -v n="$2" '$1>=n{ok=1} END{exit !ok}'; }
+    hist_ge HISTSIZE 5000 || m+="HISTSIZE≥5000 "
+    hist_ge HISTFILESIZE 5000 || m+="HISTFILESIZE≥5000 "
     grep -Eq '^\s*(export\s+)?HISTTIMEFORMAT=' <<<"$x" || m+="HISTTIMEFORMAT "
-    sop_add 20 "指令歷史（HISTSIZE、HISTFILESIZE=5000、HISTTIMEFORMAT）" "三個都設" "$same" "2.2:指令歷史" \
+    sop_add 20 "指令歷史（HISTSIZE、HISTFILESIZE≥5000、HISTTIMEFORMAT）" "三個都設" "$same" "2.2:指令歷史" \
         "$([[ -z $m ]] && echo PASS || echo FAIL)" "${m:+缺 }${m:-三個都有}" "$(sop_run "grep -hE 'HIST(SIZE|FILESIZE|TIMEFORMAT)' $BASHRC /etc/profile /etc/profile.d/*.sh")"
     sop_add 21 "Satellite 註冊" "已註冊" "$same" "1.16"
     sop_add 22 "FCB 掃描＋排程" "排程在、報告無 Non-Compliant" "$same" "2.7 2.8"
@@ -1280,6 +1888,310 @@ chk_sop() {
 }
 
 # ============================================================
+# Site Check 主機概況收集器（v1.6.8）→ 一份 JSON（schema_version 1）
+#   同一份 JSON：①嵌入 HTML 第 7 頁 ②-s 單獨產出 ③--sitecheck-json 印到 stdout（給 Ansible／WEBITv3）④v1.7 基準快照與多台彙總
+#   原則：只讀；每個指令 timeout＋低優先；df 只看本機檔案系統（stale NFS 不卡）；帳號直接讀 /etc/passwd、group、shadow（不打 AD、不輸出密碼雜湊）
+#   清單一律 {"total":總筆數,"items":[前 N 筆]}；每段 {"status":"ok|partial|error","error":…,"data":…}；容量 MiB、時間 ISO-8601
+#   排程指令、掛載選項、程式參數裡疑似密碼先遮再存（sc_mask）
+# ============================================================
+SC_SCHEMA=1
+SC_TMO=10
+SC_AGENTS_DEFAULT=(
+    "Nagios NRPE|nrpe nagios-nrpe-server|nrpe"
+    "SNMP|net-snmp snmpd|snmpd"
+    "防毒／EDR|ds_agent TmCCSF|${AV_PROC_REGEX:-ds_agent}"
+    "Zabbix agent|zabbix-agent zabbix-agent2|zabbix_agent"
+    "備份 NetBackup|VRTSnbclt|bpcd|vnetd"
+    "備份 Commvault|commvault|cvd|cvlaunchd"
+    "備份 Veeam|veeam|veeamservice"
+    "Apache httpd|httpd apache2|httpd|apache2"
+    "Nginx|nginx|nginx"
+    "Tomcat|tomcat tomcat9 tomcat10|catalina"
+    "Oracle client／DB|oracle-instantclient-basic|ora_pmon|tnslsnr"
+    "Splunk forwarder|splunkforwarder|splunkd"
+    "Ansible 帳號用 Python|python3|"
+)
+declare -p SC_AGENTS &>/dev/null || SC_AGENTS=("${SC_AGENTS_DEFAULT[@]}")   # golive_site.conf 可整組覆寫：「名稱|套件(空白分隔)|程序 regex」
+SC_IONICE=""; command -v ionice >/dev/null && SC_IONICE="ionice -c3"
+sct() {   # 低優先＋逾時；逾時的指令記到 SC_TOF（該段 status 變 partial）
+    local rc; LC_ALL=C timeout "$SC_TMO" nice -n 19 $SC_IONICE "$@" 2>/dev/null; rc=$?
+    (( rc == 124 )) && echo "$1" >> "$SC_TOF"; return $rc
+}
+sc_mask() {   # 疑似密碼遮罩（排程指令、fstab/mount 選項、程式參數共用）
+    sed -E 's/((pass(word|wd)?|pwd|token|secret|api_?key|community|credentials?)[[:space:]]*[=:][[:space:]]*)[^[:space:],;&"'"'"']+/\1****/Ig; s#(://[^:/@[:space:]]+:)[^@[:space:]]+@#\1****@#g; s/(--password[= ])[^[:space:]]+/\1****/Ig'
+}
+js() {   # bash 字串 → JSON 字串（< > & 也跳脫，可安全嵌入 HTML）；bash 5.2 的 & 陷阱：替換字串一律用變數
+    local s=$1 b='\\' q='\"' t='\t' n='\n' lt='\u003c' gt='\u003e' am='\u0026'
+    s=${s//\\/"$b"}; s=${s//\"/"$q"}; s=${s//$'\t'/"$t"}; s=${s//$'\n'/"$n"}; s=${s//$'\r'/}
+    s=${s//</"$lt"}; s=${s//>/"$gt"}; s=${s//&/"$am"}; s=${s//[[:cntrl:]]/ }
+    printf '"%s"' "$s"
+}
+jn() { [[ $1 =~ ^-?[0-9]+(\.[0-9]+)?$ ]] && printf '%s' "$1" || printf 'null'; }   # 數字，否則 null
+jsn() { [[ -n $1 ]] && js "$1" || printf 'null'; }                                  # 空字串 → null
+iso_of() { local e; e=$(date -u -d "$1" +%FT%TZ 2>/dev/null) && printf '%s' "$e"; }  # 任意日期字串 → ISO UTC（失敗＝空）
+# awk 共用：j()＝JSON 字串、nn()＝數字或 null、lst()＝{"total","items"}
+SC_AWKJ='function j(s){gsub(/\\/,"\\\\",s);gsub(/"/,"\\\"",s);gsub(/\t/,"\\t",s);gsub(/\r/,"",s);gsub(/</,"\\u003c",s);gsub(/>/,"\\u003e",s);gsub(/&/,"\\u0026",s);gsub(/[\001-\037]/," ",s);return "\"" s "\""}
+function nn(x){return (x ~ /^-?[0-9]+(\.[0-9]+)?$/) ? x+0 : "null"}
+function lst(a,n,cap,  i,s){s="{\"total\":" n+0 ",\"items\":[";for(i=1;i<=n&&i<=cap;i++)s=s (i>1?",":"") a[i];return s "]}"}
+'
+sc_hw() {
+    local cpu mem virt man prod ser
+    cpu=$(sct lscpu | awk -F: "$SC_AWKJ"'{k=$1;v=$2;sub(/^[ \t]+/,"",v)} k=="Model name"&&!m{m=v} k=="Socket(s)"{s=v} k=="Core(s) per socket"{c=v} k=="Thread(s) per core"{t=v} k=="CPU(s)"{n=v} k=="Architecture"{a=v} k=="Hypervisor vendor"{h=v}
+        END{printf "\"cpu_model\":%s,\"sockets\":%s,\"cores_per_socket\":%s,\"threads_per_core\":%s,\"cpus\":%s,\"arch\":%s,\"hypervisor\":%s",j(m),nn(s),nn(c),nn(t),nn(n),j(a),(h==""?"null":j(h))}')
+    mem=$(awk '$1=="MemTotal:"{a=$2} $1=="MemAvailable:"{b=$2} $1=="SwapTotal:"{c=$2} $1=="SwapFree:"{d=$2} END{printf "\"mem_total_mb\":%d,\"mem_avail_mb\":%d,\"swap_total_mb\":%d,\"swap_free_mb\":%d",a/1024,b/1024,c/1024,d/1024}' /proc/meminfo)
+    virt=$(sct systemd-detect-virt); [[ -z $virt ]] && virt=unknown
+    if command -v dmidecode >/dev/null; then
+        man=$(sct dmidecode -s system-manufacturer | head -1); prod=$(sct dmidecode -s system-product-name | head -1); ser=$(sct dmidecode -s system-serial-number | head -1)
+    fi
+    printf '{%s,%s,"virt":%s,"vendor":%s,"product":%s,"serial":%s}' "${cpu:-\"cpu_model\":null}" "$mem" "$(js "$virt")" "$(jsn "$man")" "$(jsn "$prod")" "$(jsn "$ser")"
+}
+sc_os() {
+    local boot up se lp pk sub tz
+    boot=$(iso_of "$(uptime -s 2>/dev/null)"); up=$(awk '{printf "%.1f",$1/86400}' /proc/uptime)
+    se=$(command -v getenforce >/dev/null && getenforce 2>/dev/null)
+    if [[ $OS_FAMILY == rhel ]]; then
+        lp=$(sct rpm -qa --last | head -1 | awk '{$1="";print}'); pk=$(sct rpm -qa | wc -l)
+        command -v subscription-manager >/dev/null && sub=$(LC_ALL=C timeout 15 subscription-manager status 2>/dev/null | awk -F: '/Overall Status|整體狀態/{sub(/^[ \t]+/,"",$2);print $2;exit}')
+    else
+        lp=$(grep -h ' upgrade ' /var/log/dpkg.log 2>/dev/null | tail -1 | cut -c1-19); pk=$(sct dpkg-query -W | wc -l)
+    fi
+    tz=$(timedatectl show -p Timezone --value 2>/dev/null || readlink /etc/localtime | sed 's#.*zoneinfo/##')
+    printf '{"name":%s,"id":%s,"version":%s,"family":%s,"kernel":%s,"boot_time":%s,"uptime_days":%s,"selinux":%s,"last_patch":%s,"packages":%s,"subscription":%s,"timezone":%s}' \
+        "$(js "$OS_NAME")" "$(js "$OS_TYPE")" "$(js "$OS_FULLVER")" "$(js "$OS_FAMILY")" "$(js "$(uname -r)")" "$(jsn "$boot")" "$(jn "$up")" "$(jsn "$se")" \
+        "$(jsn "$(iso_of "$lp")")" "$(jn "$pk")" "$(jsn "$sub")" "$(jsn "$tz")"
+}
+sc_disk() {
+    local X="-x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs -x iso9660" fs blk vg lv fu nf mp hba
+    fs=$(awk "$SC_AWKJ"'NR==FNR{if(FNR>1)ip[$7]=$6;next} FNR>1{p=$6;sub(/%/,"",p);q=ip[$7];sub(/%/,"",q);n++;a[n]="{\"mount\":" j($7) ",\"dev\":" j($1) ",\"type\":" j($2) ",\"size_mb\":" nn($3) ",\"used_mb\":" nn($4) ",\"avail_mb\":" nn($5) ",\"pct\":" nn(p) ",\"ipct\":" nn(q) "}"} END{print lst(a,n,300)}' \
+        <(sct df -liPT $X) <(sct df -lPT -B1M $X))
+    blk=$(sct lsblk -P -b -o NAME,TYPE,SIZE,FSTYPE,MOUNTPOINT,PKNAME | awk "$SC_AWKJ"'{o="";while(match($0,/[A-Z]+="[^"]*"/)){kv=substr($0,RSTART,RLENGTH);$0=substr($0,RSTART+RLENGTH);k=tolower(substr(kv,1,index(kv,"=")-1));v=substr(kv,index(kv,"=")+2);v=substr(v,1,length(v)-1);if(k=="size")o=o ",\"size_mb\":" int(v/1048576);else o=o ",\"" k "\":" j(v)}n++;a[n]="{" substr(o,2) "}"} END{print lst(a,n,500)}')
+    if command -v vgs >/dev/null; then
+        vg=$(sct vgs --noheadings --units m --nosuffix --separator '|' -o vg_name,vg_size,vg_free,pv_count,lv_count | awk -F'|' "$SC_AWKJ"'{gsub(/ /,"");n++;a[n]="{\"vg\":" j($1) ",\"size_mb\":" nn(int($2)) ",\"free_mb\":" nn(int($3)) ",\"pvs\":" nn($4) ",\"lvs\":" nn($5) "}"} END{print lst(a,n,200)}')
+        lv=$(sct lvs --noheadings --units m --nosuffix --separator '|' -o lv_name,vg_name,lv_size,lv_attr | awk -F'|' "$SC_AWKJ"'{gsub(/ /,"");n++;a[n]="{\"lv\":" j($1) ",\"vg\":" j($2) ",\"size_mb\":" nn(int($3)) ",\"attr\":" j($4) "}"} END{print lst(a,n,500)}')
+    fi
+    fu=$(awk "$SC_AWKJ"'NR==FNR{m[$2]=1;next} /^[ \t]*#/||NF<3{next} $2=="none"||$2=="swap"||$3=="swap"||$4 ~ /(^|,)noauto(,|$)/{next} !($2 in m){n++;a[n]="{\"mount\":" j($2) ",\"src\":" j($1) ",\"type\":" j($3) "}"} END{print lst(a,n,100)}' /proc/mounts /etc/fstab 2>/dev/null)
+    nf=$(sc_mask < /proc/mounts | awk "$SC_AWKJ"'$3 ~ /^(nfs|nfs4|cifs|smb3|smbfs|glusterfs|fuse\.sshfs)$/{n++;a[n]="{\"src\":" j($1) ",\"mount\":" j($2) ",\"type\":" j($3) ",\"opts\":" j($4) "}"} END{print lst(a,n,200)}')
+    mp=null
+    if command -v multipath >/dev/null; then
+        mp=$(sct multipath -ll | awk '/^[^ |`]/&&/dm-[0-9]+/{d++} /[0-9]+:[0-9]+:[0-9]+:[0-9]+ /{p++; if(/failed|faulty|offline|shaky/)f++} END{printf "{\"devices\":%d,\"paths\":%d,\"failed\":%d}",d,p,f}')
+    fi
+    hba=$(for h in /sys/class/fc_host/host*; do [[ -d $h ]] || continue; printf '%s|%s|%s|%s\n' "${h##*/}" "$(cat "$h/port_name" 2>/dev/null)" "$(cat "$h/port_state" 2>/dev/null)" "$(cat "$h/speed" 2>/dev/null)"; done |
+        awk -F'|' "$SC_AWKJ"'{n++;a[n]="{\"host\":" j($1) ",\"wwpn\":" j($2) ",\"state\":" j($3) ",\"speed\":" j($4) "}"} END{print lst(a,n,64)}')
+    printf '{"fs":%s,"blk":%s,"vg":%s,"lv":%s,"fstab_unmounted":%s,"netfs":%s,"multipath":%s,"hba":%s}' "${fs:-null}" "${blk:-null}" "${vg:-null}" "${lv:-null}" "${fu:-null}" "${nf:-null}" "$mp" "${hba:-null}"
+}
+sc_net() {
+    local ifs bond rt dns lis peer fw d f s fwd fz fl nft ipt ipp
+    ifs=$(for d in /sys/class/net/*; do f=${d##*/}; [[ $f == lo ]] && continue
+            s=""; for x in operstate address mtu speed duplex; do s+="$(cat "$d/$x" 2>/dev/null | head -1)|"; done
+            for x in rx_errors tx_errors rx_dropped tx_dropped; do s+="$(cat "$d/statistics/$x" 2>/dev/null)|"; done
+            s+="$(basename "$(readlink "$d/master" 2>/dev/null)" 2>/dev/null)|$( [[ -d $d/device ]] && echo phys || echo virt )|"
+            s+="$(ip -4 -o addr show dev "$f" 2>/dev/null | awk '{printf "%s ",$4}')"
+            echo "$f|$s"; done |
+        awk -F'|' "$SC_AWKJ"'{sp=($5+0>0)?$5+0:"null";ip=$13;sub(/ +$/,"",ip);n++;a[n]="{\"name\":" j($1) ",\"state\":" j($2) ",\"mac\":" j($3) ",\"mtu\":" nn($4) ",\"speed_mbps\":" sp ",\"duplex\":" j($6) ",\"rx_err\":" nn($7) ",\"tx_err\":" nn($8) ",\"rx_drop\":" nn($9) ",\"tx_drop\":" nn($10) ",\"master\":" ($11==""||$11=="."?"null":j($11)) ",\"kind\":" j($12) ",\"ipv4\":" j(ip) "}"} END{print lst(a,n,200)}')
+    bond=$(for f in /proc/net/bonding/*; do [[ -f $f ]] || continue; awk -v b="${f##*/}" "$SC_AWKJ"'/^Bonding Mode:/{sub(/^Bonding Mode: /,"");m=$0} /^Slave Interface:/{s=$3} /^MII Status:/&&s!=""{sl=sl (sl==""?"":",") "{\"name\":" j(s) ",\"mii\":" j($3) "}";s=""} END{print "{\"name\":" j(b) ",\"mode\":" j(m) ",\"slaves\":[" sl "]}"}' "$f"; done | paste -sd, -)
+    rt=$(ip -4 route 2>/dev/null | head -200 | awk "$SC_AWKJ"'{n++;a[n]=j($0)} END{print lst(a,n,200)}')
+    dns=$(awk "$SC_AWKJ"'$1=="nameserver"{ns=ns (ns==""?"":",") j($2)} $1=="search"||$1=="domain"{$1="";sub(/^ /,"");se=$0} END{printf "{\"nameservers\":[%s],\"search\":%s}",ns,j(se)}' /etc/resolv.conf 2>/dev/null)
+    lis=$(sct ss -Htlnup | awk "$SC_AWKJ"'{loc=$5;p=loc;sub(/.*:/,"",p);ad=loc;sub(/:[^:]*$/,"",ad);pr="";if(match($0,/users:\(\("[^"]+"/)){pr=substr($0,RSTART+9,RLENGTH-10)}k=$1 "|" p "|" ad;if(k in seen)next;seen[k]=1;n++;a[n]="{\"proto\":" j($1) ",\"addr\":" j(ad) ",\"port\":" nn(p) ",\"proc\":" j(pr) "}"} END{print lst(a,n,300)}')
+    peer=$( { sct ss -Htln | awk '{p=$4;sub(/.*:/,"",p);print "L|" p}'; sct ss -Htn state established | awk '{print "E|" $3 "|" $4}'; } |
+        awk -F'|' '$1=="L"{L[$2]=1;next} {lp=$2;sub(/.*:/,"",lp);ra=$3;rp=ra;sub(/.*:/,"",rp);sub(/:[^:]*$/,"",ra);gsub(/^\[|\]$/,"",ra);sub(/^::ffff:/,"",ra)
+             if(ra ~ /^127\./||ra=="::1")next; if(lp in L)k="in|" lp "|" ra "|"; else k="out||" ra "|" rp; c[k]++} END{for(k in c)print k "|" c[k]}' |
+        sort -t'|' -k5,5nr | awk -F'|' "$SC_AWKJ"'{n++;a[n]="{\"dir\":" j($1) ",\"local_port\":" nn($2) ",\"remote\":" j($3) ",\"remote_port\":" nn($4) ",\"count\":" nn($5) "}"} END{print lst(a,n,300)}')
+    fwd=$(systemctl is-active firewalld 2>/dev/null); fz=null; fl=null
+    if [[ $fwd == active ]] && command -v firewall-cmd >/dev/null; then
+        fz=$(jsn "$(sct firewall-cmd --get-default-zone)"); fl=$(jsn "$(sct firewall-cmd --list-all | head -c 4000)")
+    fi
+    nft=null; command -v nft >/dev/null && nft=$(sct nft list ruleset | grep -cE '^[[:space:]]+[a-z].*(accept|drop|reject|jump|goto|counter)')
+    ipt=null; ipp=null; if command -v iptables >/dev/null; then ipt=$(sct iptables -S | grep -c '^-A'); ipp=$(jsn "$(sct iptables -S | grep '^-P' | xargs)"); fi
+    printf '{"ifaces":%s,"bonds":[%s],"routes":%s,"dns":%s,"listen":%s,"peers":%s,"firewall":{"firewalld":%s,"zone":%s,"list_all":%s,"nft_rules":%s,"iptables_rules":%s,"iptables_policy":%s}}' \
+        "${ifs:-null}" "$bond" "${rt:-null}" "${dns:-null}" "${lis:-null}" "${peer:-null}" "$(jsn "$fwd")" "$fz" "$fl" "$(jn "$nft")" "$(jn "$ipt")" "$ipp"
+}
+sc_cron() {
+    local f u ent tim per sp
+    sp=/var/spool/cron; [[ $OS_FAMILY == deb ]] && sp=/var/spool/cron/crontabs
+    ent=$( { for f in "$sp"/*; do [[ -f $f ]] && awk -v src="$f" -v u="${f##*/}" '{print "U\t" src "\t" u "\t" $0}' "$f"; done
+             for f in /etc/crontab /etc/cron.d/*; do [[ -f $f && $f != *~ && $f != *.rpm* && $f != *.dpkg* ]] && awk -v src="$f" '{print "S\t" src "\t-\t" $0}' "$f"; done; } 2>/dev/null | sc_mask |
+        awk -F'\t' "$SC_AWKJ"'{l=$0;sub(/^[^\t]*\t[^\t]*\t[^\t]*\t/,"",l);sub(/^[ \t]+/,"",l);if(l==""||l ~ /^#/||l ~ /^[A-Za-z_][A-Za-z0-9_]*[ \t]*=/)next;
+            m=split(l,w,/[ \t]+/);if(w[1] ~ /^@/){sc=w[1];i=2}else{if(m<6)next;sc=w[1] " " w[2] " " w[3] " " w[4] " " w[5];i=6}
+            us=$3;if($1=="S"){us=w[i];i++} c="";for(k=i;k<=m;k++)c=c (c==""?"":" ") w[k];
+            n++;a[n]="{\"src\":" j($2) ",\"user\":" j(us) ",\"sched\":" j(sc) ",\"cmd\":" j(c) "}"} END{print lst(a,n,500)}')
+    per=$(for d in hourly daily weekly monthly; do for f in /etc/cron.$d/*; do [[ -f $f ]] && echo "$d|${f##*/}"; done; done |
+        awk -F'|' "$SC_AWKJ"'{n++;a[n]="{\"period\":" j($1) ",\"name\":" j($2) "}"} END{print lst(a,n,200)}')
+    tim=$(sct systemctl list-units --type=timer --all --no-legend --plain | awk '{print $1}' | head -100 | while read -r u; do
+            printf '%s\t%s\n' "$u" "$(LC_ALL=C systemctl show "$u" -p TimersCalendar -p NextElapseUSecRealtime -p LastTriggerUSec -p Unit 2>/dev/null | tr '\n' '\t')"; done |
+        awk -F'\t' "$SC_AWKJ"'{cal="";nx="";ls="";un="";for(i=2;i<=NF;i++){k=$i;v=k;sub(/=.*/,"",k);sub(/^[^=]*=/,"",v);if(k=="TimersCalendar"){if(match(v,/OnCalendar=[^;]*/))cal=substr(v,RSTART+11,RLENGTH-11)}else if(k=="NextElapseUSecRealtime")nx=v;else if(k=="LastTriggerUSec")ls=v;else if(k=="Unit")un=v}
+            gsub(/^ +| +$/,"",cal);n++;a[n]="{\"timer\":" j($1) ",\"unit\":" j(un) ",\"calendar\":" j(cal) ",\"next\":" j(nx) ",\"last\":" j(ls) "}"} END{print lst(a,n,100)}')
+    printf '{"entries":%s,"periodic":%s,"timers":%s}' "${ent:-null}" "${per:-null}" "${tim:-null}"
+}
+sc_cert() {   # $1=檔案 → 「檔案|主旨|到期 ISO|剩幾天」
+    local e na
+    na=$(sct openssl x509 -in "$1" -noout -enddate -subject -nameopt oneline,-esc_msb | awk -F= '/^notAfter=/{sub(/^notAfter=/,"");print}')
+    [[ -z $na ]] && return
+    e=$(date -d "$na" +%s 2>/dev/null) || return
+    printf '%s|%s|%s|%s\n' "$1" "$(sct openssl x509 -in "$1" -noout -subject -nameopt oneline,-esc_msb | sed 's/^subject= *//; s/|/／/g')" "$(date -u -d "@$e" +%FT%TZ)" "$(( (e - $(date +%s)) / 86400 ))"
+}
+sc_sw() {
+    local b r home ver jl="" seen=" " f c jh ca cu sv ag nm pk pr v run ps_all py
+    shopt -s nullglob
+    for b in /usr/bin/java /usr/lib/jvm/*/bin/java /usr/lib/jvm/*/jre/bin/java /usr/java/*/bin/java /usr/java/*/jre/bin/java \
+             /opt/*/bin/java /opt/*/jre/bin/java /opt/*/*/bin/java /opt/*/*/jre/bin/java /app*/*/bin/java /app*/*/*/bin/java /u01/*/*/bin/java; do
+        r=$(readlink -f "$b") || continue; [[ -x $r && $seen != *" $r "* ]] || continue; seen+="$r "
+        home=${r%/bin/java}; home=${home%/jre}; ver=""
+        [[ -f $home/release ]] && ver=$(awk -F= '$1=="JAVA_VERSION"{gsub(/"/,"",$2);print $2}' "$home/release")
+        if [[ -z $ver ]] && fcb_trusted "$r"; then ver=$(LC_ALL=C timeout 5 nice -n 19 "$r" -version 2>&1 | head -1); fi
+        [[ -z $ver ]] && ver="（不是 root 擁有或別人可寫，未執行查版本）"
+        ca=""; for c in "$home/lib/security/cacerts" "$home/jre/lib/security/cacerts"; do [[ -e $c ]] && ca=$(readlink -f "$c") && break; done
+        jl+="${jl:+,}{\"path\":$(js "$r"),\"home\":$(js "$home"),\"version\":$(js "$ver"),\"cacerts\":$(jsn "$ca")}"
+    done
+    jh=$(grep -hsE '^[[:space:]]*(export[[:space:]]+)?JAVA_HOME=' /etc/environment /etc/profile /etc/profile.d/*.sh "$BASHRC" | tail -1 | sed -E 's/.*JAVA_HOME=//; s/["'"'"']//g')
+    ca=$(for f in /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt; do
+            [[ -f $f ]] && echo "$f|$(grep -c 'BEGIN CERTIFICATE' "$f")"; done | awk -F'|' "$SC_AWKJ"'{n++;a[n]="{\"path\":" j($1) ",\"count\":" nn($2) "}"} END{print lst(a,n,10)}')
+    if command -v openssl >/dev/null; then
+        cu=$( { for f in /etc/pki/ca-trust/source/anchors/* /usr/local/share/ca-certificates/*; do [[ -f $f ]] && echo "anchor|$f"; done
+                for f in /etc/pki/tls/certs/*.crt /etc/pki/tls/certs/*.pem /etc/pki/tls/certs/*.cer /etc/ssl/certs/*.crt; do
+                    [[ -f $f && ! -L $f && ${f##*/} != ca-bundle* && ${f##*/} != ca-certificates* ]] && echo "server|$f"; done
+                grep -hsE '^[[:space:]]*(SSLCertificateFile|ssl_certificate)[[:space:]]' /etc/httpd/conf.d/*.conf /etc/httpd/conf/*.conf /etc/apache2/sites-enabled/* /etc/nginx/nginx.conf /etc/nginx/conf.d/*.conf /etc/nginx/sites-enabled/* |
+                    awk '{gsub(/[";]/,"",$2);print "web|" $2}'; } | awk -F'|' '!s[$2]++' | head -200 | while IFS='|' read -r k f; do
+                    [[ -f $f ]] || continue; x=$(sc_cert "$f"); [[ -n $x ]] && echo "$k|$x"; done |
+            awk -F'|' "$SC_AWKJ"'NF>=5{n++;a[n]="{\"kind\":" j($1) ",\"file\":" j($2) ",\"subject\":" j($3) ",\"not_after\":" j($4) ",\"days\":" nn($5) "}"} END{print lst(a,n,200)}')
+    fi
+    shopt -u nullglob
+    ps_all=$(ps -eo comm=,args= 2>/dev/null | sc_mask)
+    for ag in "${SC_AGENTS[@]}"; do
+        IFS='|' read -r nm pk pr <<<"$ag"; [[ $pr =~ ^[A-Za-z0-9_|.-]*$ ]] || pr=""
+        v=""; for p in $pk; do [[ $p =~ ^[A-Za-z0-9._+-]+$ ]] || continue; v=$(pkg_vers "$p" | sort -V | tail -1); [[ -n $v ]] && { v="$p $v"; break; }; done
+        run=null; [[ -n $pr ]] && { grep -Eq -- "$pr" <<<"$ps_all" && run=true || run=false; }
+        sv+="${sv:+,}{\"name\":$(js "$nm"),\"installed\":$(jsn "$v"),\"running\":$run}"
+    done
+    py=$(for b in python3 /usr/libexec/platform-python python2 python; do command -v "$b" >/dev/null && echo "$b: $(LC_ALL=C timeout 5 "$b" --version 2>&1 | head -1)"; done | sort -u | paste -sd';' -)
+    printf '{"java":[%s],"java_home":%s,"ca_bundles":%s,"certs":%s,"agents":[%s],"python":%s}' "$jl" "$(jsn "$jh")" "${ca:-null}" "${cu:-null}" "$sv" "$(jsn "$py")"
+}
+sc_svc() {
+    local en ru fa
+    en=$(sct systemctl list-unit-files --type=service --state=enabled --no-legend --plain | awk "$SC_AWKJ"'{n++;a[n]=j($1)} END{print lst(a,n,1000)}')
+    ru=$(sct systemctl list-units --type=service --state=running --no-legend --plain | awk "$SC_AWKJ"'{n++;a[n]=j($1)} END{print lst(a,n,1000)}')
+    fa=$(sct systemctl list-units --state=failed --no-legend --plain | awk "$SC_AWKJ"'{u=$1;$1=$2=$3=$4="";sub(/^ +/,"");n++;a[n]="{\"unit\":" j(u) ",\"desc\":" j($0) "}"} END{print lst(a,n,200)}')
+    printf '{"enabled":%s,"running":%s,"failed":%s}' "${en:-null}" "${ru:-null}" "${fa:-null}"
+}
+sc_acct() {
+    local ll us su f
+    if command -v lastlog >/dev/null; then ll=$(sct lastlog); elif command -v lastlog2 >/dev/null; then ll=$(sct lastlog2); fi
+    us=$( { echo "$ll" | awk 'NR==1{i=index($0,"Latest");next} i{v=substr($0,i);sub(/ +$/,"",v);if(v !~ /Never/ && v!="")print "L\t" $1 "\t" v}'
+            awk -F: '{print "G\t" $1 "\t" $3 "\t" $4}' /etc/group; awk -F: '{print "S\t" $1 "\t" substr($2,1,1) "\t" length($2) "\t" $3 "\t" $5 "\t" $8}' /etc/shadow 2>/dev/null
+            awk -F: '{print "P\t" $1 "\t" $3 "\t" $4 "\t" $6 "\t" $7}' /etc/passwd; } |
+        awk -F'\t' "$SC_AWKJ"'$1=="L"{ll[$2]=$3;next} $1=="G"{gn[$3]=$2;m=split($4,x,",");for(i=1;i<=m;i++)if(x[i]!="")grp[x[i]]=grp[x[i]] (grp[x[i]]==""?"":",") $2;next}
+            $1=="S"{ps=($4==0)?"empty":($3=="!"||$3=="*")?"locked":"set";pst[$2]=ps;chg[$2]=$5;mx[$2]=$6;ex[$2]=$7;next}
+            $1=="P"{u=$2;g=gn[$4];gs=g;if(grp[u]!="")gs=gs (gs==""?"":",") grp[u];lg=($6 ~ /(nologin|false|sync|shutdown|halt)$/)?"false":"true"
+              n++;a[n]="{\"name\":" j(u) ",\"uid\":" nn($3) ",\"gid\":" nn($4) ",\"group\":" j(g) ",\"groups\":" j(gs) ",\"home\":" j($5) ",\"shell\":" j($6) ",\"login\":" lg ",\"pw\":" (u in pst?j(pst[u]):"null") ",\"pw_lastchg_day\":" nn(chg[u]) ",\"pw_max\":" nn(mx[u]) ",\"expire_day\":" nn(ex[u]) ",\"last_login\":" (u in ll?j(ll[u]):"null") "}"} END{print lst(a,n,3000)}')
+    su=$(for f in /etc/sudoers /etc/sudoers.d/*; do [[ -f $f ]] || continue
+            [[ $f != /etc/sudoers && ( ${f##*/} == *.* || ${f##*/} == *~ ) ]] && continue   # sudo 自己也略過含 . 或 ~ 的檔
+            awk -v src="$f" '{l=$0;while(l ~ /\\$/ && (getline nx)>0){sub(/\\$/,"",l);l=l " " nx} sub(/^[ \t]+/,"",l);if(l==""||(l ~ /^#/ && l !~ /^#include/))next;print src "\t" l}' "$f"; done 2>/dev/null |
+        awk -F'\t' "$SC_AWKJ"'{k=($2 ~ /^Defaults/)?"defaults":($2 ~ /^(#|@)include/)?"include":($2 ~ /^[A-Z_]+_Alias/)?"alias":"rule";fl="";if($2 ~ /NOPASSWD/)fl=fl "NOPASSWD ";if(k=="rule"&&$2 ~ /=[ \t]*(\([^)]*\)[ \t]*)?([A-Z_]+:[ \t]*)*ALL[ \t]*$/)fl=fl "ALL";sub(/ $/,"",fl)
+            n++;a[n]="{\"src\":" j($1) ",\"kind\":" j(k) ",\"line\":" j($2) ",\"flag\":" j(fl) "}"} END{print lst(a,n,500)}')
+    printf '{"users":%s,"sudo":%s,"today_day":%s}' "${us:-null}" "${su:-null}" "$(( $(date +%s) / 86400 ))"
+}
+sc_section() {   # $1=名稱 $2=函式 → "名稱":{"status","error","data"}
+    local d st=ok err=null
+    : > "$SC_TOF"; d=$("$2" 2>/dev/null)
+    if [[ -z $d ]]; then st=error; err='"沒有輸出"'; d=null
+    elif [[ -s $SC_TOF ]]; then st=partial; err=$(js "逾時：$(sort -u "$SC_TOF" | xargs)"); fi
+    printf '"%s":{"status":"%s","error":%s,"data":%s}' "$1" "$st" "$err" "$d"
+}
+sc_collect() {   # 印出完整 JSON（一行）
+    local t0 pip sec out
+    t0=$(date +%s); SC_TOF=$(mktemp /tmp/golive_sc_XXXX); [[ -n ${SITE_NAME+x} ]] || resolve_site
+    pip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src"){print $(i+1);exit}}')
+    out="{\"schema_version\":$SC_SCHEMA,\"tool\":\"golive_check_linux\",\"tool_version\":\"1.6.8\",\"collected_at\":\"$(date -u +%FT%TZ)\""
+    out+=",\"host\":{\"hostname\":$(js "$(hostname -s)"),\"fqdn\":$(jsn "$(timeout 5 hostname -f 2>/dev/null)"),\"machine_id\":$(jsn "$(cat /etc/machine-id 2>/dev/null)")"
+    out+=",\"primary_ip\":$(jsn "$pip"),\"ips\":$(js "$(ip -4 -o addr 2>/dev/null | awk '$2!="lo"{split($4,a,"/");printf "%s ",a[1]}' | sed 's/ $//')")"
+    out+=",\"site\":$(jsn "$SITE_NAME"),\"cidr\":$(jsn "$SITE_CIDR"),\"zone\":$(jsn "$SITE_ZONE"),\"env\":$(jsn "$GOLIVE_ENV")}"
+    out+=",\"sections\":{"
+    for sec in hw os disk net cron sw svc acct; do
+        [[ $SC_MODE != json ]] && printf "  ${C_D}主機概況：收集 %s ...${C_0}\r" "$sec" >&2
+        out+="$(sc_section "$sec" "sc_$sec"),"
+    done
+    out="${out%,}},\"duration_sec\":$(( $(date +%s) - t0 ))}"
+    rm -f "$SC_TOF"
+    printf '%s\n' "$out" | { command -v iconv >/dev/null && iconv -c -f UTF-8 -t UTF-8 || cat; }
+}
+
+# ============================================================
+# 需求單指定軟體（v1.6.8，-r 檔案）
+#   檔案一行一筆：「套件名 [最低版本]」或「path:/絕對路徑」；# 開頭為註解。只讀、不執行檔案內容（沒有 cmd:）
+#   缺／版本不足＝FAIL（列入結論「不可上線」）；套件自帶的服務已設開機啟動卻沒在跑＝WARN
+#   不算進檢查表統計（HTML 第 8 頁）
+# ============================================================
+declare -a Q_SPEC Q_ST Q_VAL Q_EXP Q_FIX Q_EV
+REQ_FILE=""; REQ_ID=""; REQ_ERR=""
+pkg_vers() {   # 已安裝版本（多版本/multilib 一行一個，只取 VERSION；deb 取完整版本）
+    if [[ $OS_FAMILY == deb ]]; then dpkg-query -W -f='${Status}|${Version}\n' "$1" 2>/dev/null | awk -F'|' '$1 ~ /install ok installed/{print $2}'
+    else rpm -q --qf '%{VERSION}\n' "$1" 2>/dev/null | grep -v 'is not installed\|未安裝'; fi
+}
+ver_ge() {     # $1 已裝 ≥ $2 要求？（兩者都已驗過只含安全字元）
+    if [[ $OS_FAMILY == deb ]]; then dpkg --compare-versions "$1" ge "$2"; return; fi
+    local r; r=$(rpm --eval "%{lua: print(rpm.vercmp('$1','$2'))}" 2>/dev/null)
+    case $r in -1) return 1;; 0|1) return 0;; esac
+    [[ $(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1) == "$2" ]]   # 舊版 rpm 沒有 rpm.vercmp：退回 sort -V
+}
+pkg_units() { # 套件自己帶的 .service（不含 @ 範本）
+    { if [[ $OS_FAMILY == deb ]]; then dpkg -L "$1" 2>/dev/null; else rpm -ql "$1" 2>/dev/null; fi; } |
+        grep -E '/lib/systemd/system/[^/@]+\.service$' | xargs -r -n1 basename | sort -u
+}
+chk_req() {
+    Q_SPEC=(); Q_ST=(); Q_VAL=(); Q_EXP=(); Q_FIX=(); Q_EV=(); REQ_ERR=""
+    [[ -z $REQ_FILE ]] && return 0
+    local f=$REQ_FILE n=0 line name want vs best u bad st val ev fix inst
+    REQ_ID=$(basename "$f"); REQ_ID=${REQ_ID%.*}
+    if [[ ! -f $f || ! -r $f ]]; then REQ_ERR="讀不到需求單清單檔 $f"
+    elif [[ $(stat -Lc %s "$f") -gt 65536 ]]; then REQ_ERR="需求單清單檔超過 64KB，拒讀：$f"
+    elif [[ ! -f $(readlink -f "$f") ]]; then REQ_ERR="需求單清單檔不是一般檔案：$f"; fi
+    inst=$( [[ $OS_FAMILY == deb ]] && echo "apt-get install -y" || echo "dnf install -y" )
+    if [[ -z $REQ_ERR ]]; then
+    while IFS= read -r line || [[ -n $line ]]; do
+        line=${line%$'\r'}; line=${line%%#*}; read -r name want _ <<<"$line"
+        [[ -z $name ]] && continue
+        ((n++)); (( n > 500 )) && { REQ_ERR="超過 500 筆，後面不檢查"; break; }
+        st=""; val=""; ev=""; fix=""
+        if [[ $name == path:* ]]; then
+            name=${name#path:}
+            if [[ ! $name =~ ^/[A-Za-z0-9._/+@-]+$ ]]; then st=WARN; val="路徑格式看不懂（要絕對路徑、不含空白）"
+            elif [[ -e $name ]]; then st=PASS; val="存在（$(stat -Lc '%U:%G %a' "$name" 2>/dev/null)）"
+            elif [[ -L $name ]]; then st=FAIL; val="是捷徑但指向的地方不存在"
+            else st=FAIL; val="不存在"; fix="# 人工：依需求單安裝，確認路徑 $name"; fi
+            ev=$(sop_run "ls -ld ${name@Q}")
+            Q_SPEC+=("path:$name"); Q_EXP+=("存在")
+        else
+            if [[ ! $name =~ ^[A-Za-z0-9._+-]+$ || ( -n $want && ! $want =~ ^[A-Za-z0-9._:~+-]+$ ) ]]; then
+                Q_SPEC+=("$name${want:+ $want}"); Q_EXP+=("-"); Q_ST+=(WARN); Q_VAL+=("套件名或版本有看不懂的字元，未檢查"); Q_FIX+=(""); Q_EV+=(""); continue
+            fi
+            vs=$(pkg_vers "$name" | sort -V); best=$(tail -n1 <<<"$vs")
+            ev=$( [[ $OS_FAMILY == deb ]] && sop_run "dpkg-query -W ${name@Q}" || sop_run "rpm -q ${name@Q}" )
+            if [[ -z $best ]]; then st=FAIL; val="沒有安裝"; fix="$inst $name"
+            elif [[ -n $want ]] && ! ver_ge "$best" "$want"; then st=FAIL; val="已裝 $(xargs <<<"$vs")，低於要求"; fix="$inst $name  # 要 ≥ $want，先確認 repo 有新版"
+            else
+                st=PASS; val="已裝 $(xargs <<<"$vs")"; bad=""
+                for u in $(pkg_units "$name"); do
+                    [[ $(systemctl is-enabled "$u" 2>/dev/null) == enabled ]] || continue
+                    svc_active "$u" || bad+="$u "
+                done
+                [[ -n $bad ]] && { st=WARN; val+="；已設開機啟動但沒在跑：${bad% }"; fix="systemctl start ${bad% }  # 確認 AP 設定好再啟動"; }
+            fi
+            Q_SPEC+=("$name${want:+ $want}"); Q_EXP+=("已安裝${want:+，版本 ≥ $want}")
+        fi
+        Q_ST+=("$st"); Q_VAL+=("$val"); Q_FIX+=("$fix"); Q_EV+=("$ev")
+    done < "$f"
+    fi
+    (( ${#Q_SPEC[@]} == 0 )) && [[ -z $REQ_ERR ]] && REQ_ERR="清單檔沒有任何一筆"
+    # 文字報告＋終端機
+    local i qf=0
+    { echo; echo "==================== 需求單指定軟體（$REQ_ID，清單檔 $f）===================="
+      [[ -n $REQ_ERR ]] && echo "！$REQ_ERR"
+      for i in "${!Q_SPEC[@]}"; do printf "\n##R%02d %s\n結果：%s｜%s｜要求：%s\n" $((i+1)) "${Q_SPEC[$i]}" "${Q_ST[$i]}" "${Q_VAL[$i]}" "${Q_EXP[$i]}"; [[ -n ${Q_EV[$i]} ]] && echo "${Q_EV[$i]}"; done; } >> "$RPT"
+    for i in "${!Q_ST[@]}"; do [[ ${Q_ST[$i]} == FAIL ]] && ((qf++)); done
+    echo; echo -e "${BG_Y} 需求單軟體 $REQ_ID ${C_0}  共 ${#Q_SPEC[@]} 筆，${C_R}不合格 $qf${C_0}${REQ_ERR:+  ${C_R}$REQ_ERR${C_0}}"
+    for i in "${!Q_ST[@]}"; do [[ ${Q_ST[$i]} == FAIL || ${Q_ST[$i]} == WARN ]] && printf "  R%02d %-5s %s：%s\n" $((i+1)) "${Q_ST[$i]}" "${Q_SPEC[$i]}" "${Q_VAL[$i]}"; done
+}
+
+# ============================================================
 # 執行選取項目（每次執行一個新資料夾，結果互不覆蓋）
 # ============================================================
 MENU_KEYS=(1 2 3 4 5 6 7)
@@ -1292,22 +2204,38 @@ run_selected() {   # $1 = 以空白分隔的區編號，例 "1 3 7"
     CNT_PASS=0; CNT_FAIL=0; CNT_WARN=0; CNT_INFO=0; CNT_NA=0
     OUT_DIR=$(mktemp -d "/tmp/golive_${HOST}_$(date +%Y%m%d_%H%M%S)_XXXX") || { echo "無法建立輸出資料夾"; return 1; }
     chmod 700 "$OUT_DIR"
-    RPT="$OUT_DIR/GoLive_Report_${HOST}_${DATE}.txt"
-    REV="$OUT_DIR/GoLive_Review_${HOST}_${DATE}.txt"
-    FIX="$OUT_DIR/GoLive_Fix_${HOST}_${DATE}.sh"
-    HTML="$OUT_DIR/GoLive_Report_${HOST}_${DATE}.html"
-    { echo "伺服器上線前檢查 v1.6.7 — ${HOST} — $(date '+%F %T')"; echo "OS: ${OS_NAME} (family=${OS_FAMILY})"
-      echo "環境：$( [[ $GOLIVE_ENV == UAT ]] && echo 測試（UAT） || echo 正式（PROD） )"; echo "執行項目：$1"; } > "$RPT"
+    RPT="$OUT_DIR/GoLive_Report_${HOST}_${DATE}${FTAG}.txt"
+    REV="$OUT_DIR/GoLive_Review_${HOST}_${DATE}${FTAG}.txt"
+    FIX="$OUT_DIR/GoLive_Fix_${HOST}_${DATE}${FTAG}.sh"
+    HTML="$OUT_DIR/GoLive_Report_${HOST}_${DATE}${FTAG}.html"
+    { echo "伺服器上線前檢查 v1.6.8 — ${HOST} — $(date '+%F %T')"; echo "OS: ${OS_NAME} (family=${OS_FAMILY})"
+      echo "環境：$( [[ $GOLIVE_ENV == UAT ]] && echo 測試（UAT） || echo 正式（PROD） )"; ticket_text; echo "執行項目：$1"; } > "$RPT"
     if [[ -s ${FIXLOG:-} ]]; then { echo; echo "==================== 本次自動設定紀錄（以下檢查結果是設定後的）===================="; cat "$FIXLOG"; echo; } >> "$RPT"; fi
     resolve_site
-    echo -e "\n${C_B}伺服器上線前檢查 v1.6.7${C_0}  ${HOST}  ${OS_NAME}  [${OS_FAMILY}]"
+    echo -e "\n${C_B}伺服器上線前檢查 v1.6.8${C_0}  ${HOST}  ${OS_NAME}  [${OS_FAMILY}]"
     if [[ $HAS_SYSTEMD == 0 ]]; then
         rpt_item "0.1" "systemd"
         done_item "0.1" "systemd 環境" WARN "沒有 systemd，服務類判定（防火牆/自動更新/各服務）不可靠" "systemd" ""
     fi
     local n; for n in $1; do "chk_$n"; done
     chk_sop
+    chk_req
+    SC_JSON=$(sc_collect); SCJ="$OUT_DIR/SiteCheck_${HOST}_${DATE}${FTAG}.json"; printf '%s\n' "$SC_JSON" > "$SCJ"; chmod 600 "$SCJ"
     write_outputs
+    echo -e "主機概況 JSON：${C_Y}$SCJ${C_0}"
+}
+run_sitecheck() {   # -s／選單 S：只跑主機概況 → HTML＋JSON 兩份檔（不跑檢查表、SOP、FCB，不下上線裁定）
+    OUT_DIR=$(mktemp -d "/tmp/sitecheck_${HOST}_$(date +%Y%m%d_%H%M%S)_XXXX") || { echo "無法建立輸出資料夾"; return 1; }
+    chmod 700 "$OUT_DIR"; RPT="$OUT_DIR/.raw"; : > "$RPT"
+    R_ID=(); S_STEP=(); F_ID=(); Q_SPEC=(); REQ_FILE=""
+    resolve_site
+    echo -e "\n${C_B}主機概況（Site Check） v1.6.8${C_0}  ${HOST}  ${OS_NAME}"
+    SC_JSON=$(sc_collect)
+    SCJ="$OUT_DIR/SiteCheck_${HOST}_${DATE}${FTAG}.json"; HTML="$OUT_DIR/SiteCheck_${HOST}_${DATE}${FTAG}.html"
+    printf '%s\n' "$SC_JSON" > "$SCJ"
+    SC_ONLY=1 write_html; rm -f "$RPT"; chmod 600 "$SCJ" "$HTML"
+    echo -e "\033[K產出兩份：\n  HTML：${C_Y}$HTML${C_0}（下載到電腦用瀏覽器開）\n  JSON：${C_Y}$SCJ${C_0}（給彙總／WEBITv3）"
+    echo -e "$(ticket_text)"; write_sums "$HTML" "$SCJ"
 }
 
 # ============================================================
@@ -1334,15 +2262,15 @@ run_fix() {   # $1 = yes 不問；回傳＝自動設定失敗的項數
     done
     echo -e "設定前：FAIL $CNT_FAIL／WARN $CNT_WARN；可自動設定 ${#todo[@]} 項、要人工 ${#manual[@]} 項（設定前報告：$first_dir）"
     for i in "${!todo[@]}"; do echo "  [$((i+1))] ${ids[$i]}"; echo "      ${todo[$i]}"; done
-    if (( ${#todo[@]} == 0 )); then cat "$WD/first.out"; echo -e "\n沒有可自動設定的項目，以上就是完整檢查結果（報告：$first_dir）。"; return 0; fi
+    if (( ${#todo[@]} == 0 )); then cat "$WD/first.out"; echo -e "\n沒有可自動設定的項目，以上就是完整檢查結果（報告：$first_dir）。"; [[ $1 != yes ]] && edr_offer "$all"; return 0; fi
     if [[ $1 != yes ]]; then
         local ans; read -r -p "以上 ${#todo[@]} 項會改這台的設定（請確認已有 VM snapshot），要執行嗎？(y/N) " ans </dev/tty || ans=n
-        [[ $ans == y || $ans == Y ]] || { cat "$WD/first.out"; echo -e "\n不設定。以上就是完整檢查結果（報告：$first_dir）。"; return 0; }
+        [[ $ans == y || $ans == Y ]] || { cat "$WD/first.out"; echo -e "\n不做自動設定，這台設定沒有被改。以上就是完整檢查結果（報告：$first_dir）。"; edr_offer "$all"; return 0; }
     fi
     FIXLOG="$WD/fixlog"; : > "$FIXLOG"
     local BK="/root/golive_backup_$(date +%Y%m%d_%H%M%S)" f
     mkdir -p "$BK" && chmod 700 "$BK" || { echo "建不了備份資料夾 $BK，中止，什麼都沒改"; return 2; }
-    for f in "$CHRONY_CONF" /etc/chrony.d /etc/rsyslog.conf /etc/rsyslog.d "$SNMP_CONF" "$BASHRC" /etc/apt/apt.conf.d; do
+    for f in "$CHRONY_CONF" /etc/chrony.d /etc/rsyslog.conf /etc/rsyslog.d "$SNMP_CONF" "$BASHRC" /etc/apt/apt.conf.d /etc/profile.d /etc/logrotate.d; do
         [[ -e $f ]] || continue
         cp -a --parents "$f" "$BK/" || { echo "備份 $f 失敗（磁碟滿？），中止，什麼都沒改"; return 2; }
     done
@@ -1359,6 +2287,7 @@ run_fix() {   # $1 = yes 不問；回傳＝自動設定失敗的項數
           [[ -s $WD/out ]] && tail -n 20 "$WD/out" | sed 's/^/    /'; } >> "$FIXLOG"
     done
     if (( ${#manual[@]} > 0 )); then { echo; echo "要人工處理（本工具不自動改）："; printf '  - %s\n' "${manual[@]}"; } >> "$FIXLOG"; fi
+    [[ $1 != yes ]] && edr_offer ""   # R_* 還是第一次檢查的結果；EDR 要選群組，不能走白名單自動做，有人在才問
     echo -e "\n${C_B}【3/3】設定後再檢查（最終報告）${C_0}"
     run_selected "$all"
     FIXLOG=""
@@ -1378,7 +2307,7 @@ letters_to_nums() {  # "137" → "1 3 7"
 draw_menu() {
     local i mark ptr
     printf '\033[H\033[2J'
-    echo -e "${C_B} 伺服器上線前檢查 v1.6.7${C_0}   主機 ${HOST}   ${OS_NAME} [${OS_FAMILY}]"
+    echo -e "${C_B} 伺服器上線前檢查 v1.6.8${C_0}   主機 ${HOST}   ${OS_NAME} [${OS_FAMILY}]"
     echo " ──────────────────────────────────────────────"
     for i in "${!MENU_KEYS[@]}"; do
         [[ ${SEL[$i]} == 1 ]] && mark="${C_G}[x]${C_0}" || mark="[ ]"
@@ -1433,7 +2362,7 @@ menu_loop() {
         esac
         if [[ -n $picks ]]; then
             printf '\033[H\033[2J'
-            run_selected "$picks"
+            run_selected "$picks"; edr_offer "$picks"; EDR_OFFERED=""
             echo; printf " 按任意鍵回選單（F3 / q 離開）..."; k=$(read_key); echo
             [[ $k == F3 || $k == q || $k == Q ]] && return
             picks=""
@@ -1446,10 +2375,14 @@ menu_loop() {
 # ============================================================
 # -e PROD|UAT 可放任何位置；沒給就看 golive_site.conf 的 GOLIVE_ENV；再沒有就問（沒終端機＝當正式機，最嚴）
 GOLIVE_ENV=${GOLIVE_ENV:-}; _A=()
-while (($#)); do case $1 in -e|--env) GOLIVE_ENV=$2; shift 2 || shift;; *) _A+=("$1"); shift;; esac; done
+while (($#)); do case $1 in -e|--env) GOLIVE_ENV=$2; shift 2 || shift;; -r|--req) REQ_FILE=$2; shift 2 || shift;; -t|--ticket) TICKET=${2//[[:space:]]/}; shift 2 || shift;; -m|--memo) TEST_NOTE=$2; shift 2 || shift;; *) _A+=("$1"); shift;; esac; done
 set -- "${_A[@]}"
 GOLIVE_ENV=${GOLIVE_ENV^^}
-if [[ $1 != -h && $1 != --help ]]; then
+if [[ $1 == --install-cmdlog ]]; then cmdlog_install; exit $?; fi
+if [[ $1 == --sitecheck-json ]]; then   # 不問環境、不產檔：JSON 走 fd3（開頭已把 stdout 導到 stderr）
+    sc_collect >&3; exit 0
+fi
+if [[ $1 != -h && $1 != --help && $1 != -s && $1 != --sitecheck ]]; then
     if [[ -z $GOLIVE_ENV ]] && { : </dev/tty; } 2>/dev/null; then
         read -r -p "這台是 1) 正式機 PROD  2) 測試機 UAT ？[1/2] " _e </dev/tty
         case $_e in 2|u|U|uat|UAT) GOLIVE_ENV=UAT;; 1|p|P|prod|PROD) GOLIVE_ENV=PROD;; *) echo "請輸入 1 或 2"; exit 1;; esac
@@ -1457,18 +2390,25 @@ if [[ $1 != -h && $1 != --help ]]; then
     [[ -z $GOLIVE_ENV ]] && { GOLIVE_ENV=PROD; echo "沒指定環境，以正式機（最嚴）檢查；測試機請加 -e UAT"; }
     [[ $GOLIVE_ENV == PROD || $GOLIVE_ENV == UAT ]] || { echo "環境只能是 PROD 或 UAT（收到 $GOLIVE_ENV）"; exit 1; }
 fi
+[[ $1 == -h || $1 == --help ]] || ticket_setup
 case "$1" in
-    -a|--all) run_selected "$(seq -s' ' 1 ${#MENU_KEYS[@]})" ;;
+    -a|--all) run_selected "$(seq -s' ' 1 ${#MENU_KEYS[@]})"; edr_offer "$(seq -s' ' 1 ${#MENU_KEYS[@]})" ;;
+    -s|--sitecheck) run_sitecheck ;;
     -F|--fix) [[ $EUID -eq 0 ]] || { echo "--fix 要 root"; exit 1; }
               case "$2" in -y|--yes) Y=yes;; "") Y="";; *) echo "未知參數 $2（-F 只接受 -y）"; exit 1;; esac
               run_fix "$Y"; exit $? ;;
     -c)       P=$(letters_to_nums "$2")
               if [[ -z $P ]]; then echo "用法：$0 -c 137（數字 1-7）"; exit 1; fi
-              run_selected "$P" ;;
+              run_selected "$P"; edr_offer "$P" ;;
     -h|--help) echo "用法：$0          進選單"
                echo "      $0 -a       全部執行"
                echo "      $0 -c 137   只跑 1、3、7 區"
                echo "      $0 -F [-y]  檢查→備份→自動設定→再檢查出最終報告（-y 不問）"
+               echo "      $0 -s       只跑主機概況（Site Check），產 HTML＋JSON"
+               echo "      $0 --install-cmdlog   只安裝「每個人的指令紀錄」（2.2：history 帶時間＋每個指令寫 $CMDLOG_FILE，先備份）"
+               echo "      $0 --sitecheck-json   主機概況 JSON 印到 stdout（給 Ansible／WEBITv3；不需要 golive_site.conf）"
+               echo "      加 -t 工單號 ＝正式報告（檔名、報告上都有工單號，結尾印雜湊值貼回工單）；沒工單＝測試報告，加 -m \"備註\"（不加會問）"
+               echo "      加 -r 需求單.txt 檢查需求單指定軟體（一行一筆：套件名 [最低版本] 或 path:/絕對路徑）"
                echo "      加 -e PROD 或 -e UAT 指定正式／測試機（不加會問）；測試機 WhatsUp、ArcSight 不需要，$SYS_ACCOUNT 可 sudo"
                for i in "${!MENU_KEYS[@]}"; do echo "        ${MENU_KEYS[$i]}  ${MENU_NAME[$i]}"; done ;;
     "")       if [[ -t 0 ]]; then menu_loop; else run_selected "$(seq -s' ' 1 ${#MENU_KEYS[@]})"; fi ;;

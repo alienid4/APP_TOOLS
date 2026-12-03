@@ -1,18 +1,21 @@
 #!/bin/bash
 # =============================================================================
-# LINUX_init_menu_v1.2.sh  2026-12-02
+# LINUX_init_menu_v1.3.sh  2026-12-03
 # 新機初始化選單（一問一答）：
 #   1) 設定 IP（nmcli）   2) 設定 hostname   3) 建 VG / LV（呼叫 LINUX_init_vgcreate_v*.sh）
-#   4) 上線前檢查（golive_check_linux_v*.sh） 5) 看目前狀態   A) 全部（自動設定→檢查→報告）  0) 離開
+#   4) 上線前檢查（golive_check_linux_v*.sh） 5) 看目前狀態   6) 設定（臨時安裝帳號、每個人的指令紀錄）
+#   A) 全部（自動設定→檢查→報告）  0) 離開
 # 每一步都有預設值；變更前先列出要執行的指令，輸入 y 才做；紀錄寫 /var/log/LINUX_init_menu.log
-# 用法：sudo bash LINUX_init_menu_v1.2.sh
+# 用法：sudo bash LINUX_init_menu_v1.3.sh
 # 注意：改 IP 會讓用舊 IP 連進來的 SSH 斷線，建議在 vCenter 主控台（Web Console）做。
 # 只支援 NetworkManager 管理的一般乙太網卡（VM 單一 vmxnet3；VLAN 在 vSphere 埠群組做）。
+# v1.3 2026-12-03：加 6) 設定：建立／移除／查看臨時安裝帳號 appinstall（測試機 1 個月、正式機 7 天、sudoers.d/90-appinstall、預設密碼讀 golive_site.conf 的
+#                  TEMP_ACCT_DEFAULT_PASS 經 chpasswd stdin，沒設就現場 passwd，chage -d 0 首登改密碼）；每個人的指令紀錄（呼叫 golive_check --install-cmdlog）
 # v1.2 2026-12-02：檔名帶版號，子腳本自動挑同資料夾版號最大的；加 A) 全部＝golive_check -F（檢查→備份→自動設定→再檢查出報告）
 # v1.1：依 Antigravity 檢核修 13 點＋裁判 1 點（say 改 printf）（IP 衝突偵測一律做且分清「衝突／沒測成」、NM DAD、
 #       sudo 下也認得 SSH 連線、改完 60 秒沒確認自動還原、用 UUID 找連線設定、多 IP 警告、
 #       閘道可留空、DNS 空項目、前導 0、unmanaged、ping 綁網卡、hosts 檢查、子腳本權限）
-# 測試用環境變數：LIM_HOSTS（預設 /etc/hosts）、LIM_LOG、LIM_KEEP_SEC（預設 60）
+# 測試用環境變數：LIM_HOSTS（預設 /etc/hosts）、LIM_LOG、LIM_KEEP_SEC（預設 60）、LIM_TEMP_ACCT（預設 appinstall）、LIM_TEMP_SUDO
 # =============================================================================
 
 SD=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
@@ -335,7 +338,207 @@ show_status() {
     echo "預設閘道：$(ip route show default 2>/dev/null | awk '{print $3; exit}')"
     echo "DNS：$(awk '/^nameserver/{printf "%s ", $2}' /etc/resolv.conf 2>/dev/null)"
     if command -v vgs >/dev/null; then echo "VG / LV："; vgs 2>/dev/null | sed 's/^/  /'; lvs 2>/dev/null | sed 's/^/  /'; fi
+    if id "$TA" >/dev/null 2>&1; then echo "臨時安裝帳號 $TA：到期 $(chage -l "$TA" 2>/dev/null | awk -F': ' '/^Account expires|帳號過期/{print $2}')$( [[ -e $TA_SUDO ]] && echo '，有 sudo')"; fi
+    if [[ -f /etc/profile.d/zz-cmdlog.sh ]]; then echo "指令紀錄：已啟用（/var/log/cmdlog）"; else echo "指令紀錄：未啟用（選 6 設定）"; fi
     echo "磁碟："; lsblk -o NAME,SIZE,TYPE,MOUNTPOINT 2>/dev/null | sed 's/^/  /'
+}
+
+# =============================================================================
+# 6) 設定：臨時安裝帳號（appinstall，#23）、每個人的指令紀錄（cmdlog，#25）
+#   臨時帳號規則（使用者 2026-12-03）：高權限（sudoers.d/90-appinstall）、測試機 1 個月／正式機 7 天到期、
+#   預設密碼放 golive_site.conf 的 TEMP_ACCT_DEFAULT_PASS（不進 git、檔案要 root 600），沒設就現場互動 passwd；
+#   建好 chage -d 0 首登強制改。帳號已存在只顯示現況、不覆蓋。到期只擋登入，sudoers 檔不會自己消失 → 用「移除」收尾。不做 history -c。
+#   v1.3 依 Antigravity 檢核：密碼不經 shell 展開、只在子 shell 內接 chpasswd（關 xtrace／core）；殘留 sudoers 擋建立；
+#   記錄操作人／來源／單號；到期日跨月底不進位；移除先拿掉權限再結束程序（含 sudo 出去的 root 程序）；刪除時家目錄封存。
+# =============================================================================
+TA=${LIM_TEMP_ACCT:-appinstall}
+TA_SUDO=${LIM_TEMP_SUDO:-/etc/sudoers.d/90-$TA}
+TA_CONF="$SD/golive_site.conf"
+TA_ARCHIVE=${LIM_TEMP_ARCHIVE:-/root/archive}
+
+ta_name_ok() {   # 帳號名與 sudoers 檔名防呆（sudo 會忽略檔名有「.」或結尾「~」的檔）
+    [[ $TA =~ ^[a-z_][a-z0-9_-]*$ && $TA != root ]] || { err "臨時帳號名稱不合法：$TA"; return 1; }
+    local b; b=$(basename "$TA_SUDO")
+    [[ $TA_SUDO == /etc/sudoers.d/* || -n ${LIM_TEMP_SUDO:-} ]] && [[ $b != *.* && $b != *~ ]] || { err "sudoers 檔名不合法：$TA_SUDO"; return 1; }
+    if id "$TA" >/dev/null 2>&1 && (( $(id -u "$TA") < 1000 )); then err "$TA 是系統帳號（UID<1000），本選單不處理"; return 1; fi
+}
+
+ta_who() {   # 操作人：登入本人（loginuid）／sudo 前帳號／來源
+    local id="" u="" src
+    [[ -r /proc/self/loginuid ]] && read -r id < /proc/self/loginuid
+    [[ -n $id && $id != 4294967295 ]] && u=$(id -nu "$id" 2>/dev/null)
+    src=$(who -m 2>/dev/null | sed -n 's/.*(\([^()]*\))[[:space:]]*$/\1/p')
+    printf '%s' "操作人=${u:-${SUDO_USER:-$(id -nu)}} 來源=${src:-${SSH_CLIENT%% *}}"
+}
+
+ta_procs() {   # 這個帳號登入後產生的所有程序（含 sudo 成 root 的）：看 loginuid，也看 uid
+    local uid p l; uid=$(id -u "$TA" 2>/dev/null) || return 0
+    for p in /proc/[0-9]*; do
+        l=$(cat "$p/loginuid" 2>/dev/null) || continue
+        if [[ $l == "$uid" ]] || [[ $(stat -c %u "$p" 2>/dev/null) == "$uid" ]]; then echo "${p#/proc/}"; fi
+    done
+}
+
+ta_show() {   # 顯示臨時帳號現況
+    say "  帳號：$(id "$TA" 2>&1)"
+    chage -l "$TA" 2>/dev/null | sed 's/^/    /'
+    if [[ -e $TA_SUDO ]]; then say "  sudo 設定：$TA_SUDO 存在"; sed 's/^/    /' "$TA_SUDO"; else say "  sudo 設定：$TA_SUDO 不存在"; fi
+    id -nG "$TA" 2>/dev/null | tr ' ' '\n' | grep -qxE 'wheel|sudo' && warn "$TA 在 wheel／sudo 群組裡（另一條 sudo 權限來源）"
+    sudo -n -l -U "$TA" 2>/dev/null | sed 's/^/    /'
+    local n; n=$(ta_procs | wc -l)
+    (( n > 0 )) && warn "$TA 目前有 $n 個程序（含 sudo 出去的）：ps -o pid,user,lstart,cmd -p \$(其 PID)"
+}
+
+ta_conf_ok() {   # 預設密碼設定檔：root 擁有、不是連結、只有 root 能讀寫（600／400）
+    [[ -f $TA_CONF ]] || return 1
+    local own perm; read -r own perm < <(stat -c '%U %a' "$TA_CONF" 2>/dev/null) || return 1
+    if [[ -L $TA_CONF || $own != root ]] || (( (8#$perm & 8#077) != 0 )) || ! safe_root_file "$SD"; then
+        warn "$TA_CONF 權限不安全（$own $perm，要 root 600），不讀預設密碼，改成現場輸入"; return 1; fi
+    grep -qE '^[[:space:]]*TEMP_ACCT_DEFAULT_PASS=' "$TA_CONF" || return 1
+    ta_pass_line 2>/dev/null | awk '{sub(/^[^:]*:/, ""); exit !(length($0) > 0 && index($0, "<填入>") == 0)}' 
+}
+ta_pass_line() {   # 印「帳號:密碼」給 chpasswd；純文字解析，不經 shell 展開（引號成對就剝掉）
+    ( set +x
+      awk -v u="$TA" '
+        /^[[:space:]]*TEMP_ACCT_DEFAULT_PASS=/ {
+            v=$0; sub(/^[[:space:]]*TEMP_ACCT_DEFAULT_PASS=/, "", v)
+            q=substr(v,1,1)
+            if (q=="\"" || q=="\047") { i=index(substr(v,2), q); if (i>0) v=substr(v,2,i-1); else v="" }
+            else { sub(/[[:space:]]+#.*$/, "", v); sub(/[[:space:]]+$/, "", v) }
+            last=v }
+        END { if (last=="") exit 1; printf "%s:%s\n", u, last }' "$TA_CONF" )
+}
+
+ta_expire_date() {   # $1 = 7d 或 1m；1 個月＝下個月同一天，沒有那天就取月底（1/31 → 2/28）
+    if [[ $1 == 7d ]]; then date -d '+7 days' +%F; return; fi
+    local y m d last
+    read -r y m d < <(date '+%Y %m %d'); m=$((10#$m)); d=$((10#$d))
+    (( m == 12 )) && { y=$((y+1)); m=1; } || m=$((m+1))
+    last=$(date -d "$(printf '%04d-%02d-01' "$y" "$m") +1 month -1 day" +%d); last=$((10#$last))
+    (( d > last )) && d=$last
+    printf '%04d-%02d-%02d\n' "$y" "$m" "$d"
+}
+
+ta_create() {
+    echo; echo -e "${C_B}== 建立臨時安裝帳號 $TA ==${C_0}"
+    ta_name_ok || return 1
+    if id "$TA" >/dev/null 2>&1; then
+        warn "$TA 已經存在，不覆蓋。現況如下（要重建請先用「移除臨時帳號」選 2 刪除）："; ta_show; return 0
+    fi
+    if [[ -e $TA_SUDO ]]; then
+        warn "$TA 不存在，但 $TA_SUDO 還在（上次沒清乾淨）。一建帳號就會直接有 sudo，先用「移除臨時帳號」清掉再建"; return 1
+    fi
+    local env exp days tk
+    ask "這台是 1) 正式機（7 天） 2) 測試機（1 個月）" "" || return 1
+    case $A in
+        1) env=正式機; exp=$(ta_expire_date 7d) ;;
+        2) env=測試機; exp=$(ta_expire_date 1m) ;;
+        *) err "請輸入 1 或 2"; return 1 ;;
+    esac
+    days=$(( ( $(date -d "$exp" +%s) - $(date -d "$(date +%F)" +%s) + 43200 ) / 86400 ))
+    ask "申請單號（沒有可空白）" "" || return 1; tk=${A//[^A-Za-z0-9_-]/}
+    local usepw=0; ta_conf_ok && usepw=1
+    echo; echo -e "${C_B}== 確認：將執行下列指令 ==${C_0}"
+    echo "  useradd -m $TA"
+    echo "  chage -E $exp $TA    ← $env，$days 天後到期（$exp 當天起不能登入；本機時區 $(date +%Z)）"
+    if (( usepw )); then echo "  （用 golive_site.conf 的預設密碼）chpasswd ← 從 stdin 餵，不顯示、不寫紀錄"
+    else echo "  passwd $TA            ← 等一下請你自己輸入密碼兩次（golive_site.conf 沒設 TEMP_ACCT_DEFAULT_PASS）"; fi
+    echo "  chage -d 0 $TA       ← 第一次登入強制改密碼"
+    echo "  $TA_SUDO：$TA ALL=(ALL) ALL（visudo -c 驗證過才放上去，權限 0440）"
+    yes_no "確定建立？" || { say "已取消，什麼都沒改。"; return 1; }
+
+    local who; who="$(ta_who) 單號=${tk:-無} 環境=$env 到期=$exp"
+    say "  建立臨時帳號：$who"
+    run useradd -m "$TA" || return 1
+    fail() { err "$1；帳號先鎖住（usermod -L），請用「移除臨時帳號」清掉後重建"; usermod -L "$TA" >/dev/null 2>&1; rm -f "${tmp:-}"; return 1; }
+    run chage -E "$exp" "$TA" || { fail "設定到期日失敗"; return 1; }     # 先設到期：後面任何一步失敗，留下的帳號也會到期
+    local rc=0 tmp=""
+    if (( usepw )); then
+        ( set +x; ulimit -c 0; ta_pass_line | chpasswd ) >> "$LOG" 2>&1 || rc=$?
+        say "  # chpasswd（預設密碼，未記錄）"
+    else
+        say "  # passwd $TA"
+        passwd "$TA" || rc=$?
+    fi
+    (( rc == 0 )) || { fail "密碼沒設成功（rc=$rc）"; return 1; }
+    run chage -d 0 "$TA" || { fail "設定首登改密碼失敗"; return 1; }
+    tmp=$(mktemp "${TA_SUDO}.XXXX") || { fail "建不了暫存檔"; return 1; }
+    printf '# 臨時安裝帳號：LINUX_init_menu 建於 %s，%s\n# 到期後請用選單「移除臨時帳號」\n%s ALL=(ALL) ALL\n' \
+        "$(date '+%FT%T%z')" "$who" "$TA" > "$tmp"
+    chmod 0440 "$tmp"
+    visudo -cf "$tmp" >> "$LOG" 2>&1 || { fail "sudoers 驗證失敗，沒有放上去"; return 1; }
+    mv -f "$tmp" "$TA_SUDO" || { fail "放不上 $TA_SUDO"; return 1; }
+    if command -v restorecon >/dev/null; then restorecon "$TA_SUDO" 2>/dev/null || warn "restorecon $TA_SUDO 失敗，請確認 SELinux 標籤"; fi
+    ok "$TA 建好：$env，到期 $exp（$days 天），第一次登入要改密碼"
+    say "  提醒：到期只擋登入；到期日請回這個選單做「移除臨時帳號」（刪 sudo 設定並鎖帳號）"
+    ta_show
+}
+
+ta_remove() {
+    echo; echo -e "${C_B}== 移除臨時安裝帳號 $TA ==${C_0}"
+    ta_name_ok || return 1
+    local has=0; id "$TA" >/dev/null 2>&1 && has=1
+    if (( ! has )) && [[ ! -e $TA_SUDO ]]; then say "$TA 不存在、也沒有 sudo 設定，沒事要做。"; return 0; fi
+    local how=0
+    if (( has )); then
+        ta_show
+        echo "  1) 鎖定（建議）：刪 $TA_SUDO、鎖密碼、帳號到期、登入 shell 改 nologin；帳號與家目錄留著，紀錄查得到"
+        echo "  2) 刪除帳號：刪 $TA_SUDO、userdel $TA，家目錄移到 $TA_ARCHIVE（root 700）"
+        ask "選哪一個（0 取消）" "1" || return 1
+        how=$A; [[ $how == 1 || $how == 2 ]] || { say "已取消。"; return 1; }
+    else
+        say "  $TA 帳號不在，只剩 $TA_SUDO：只刪這個檔"
+    fi
+    local n=0 killit=0; (( has )) && n=$(ta_procs | wc -l)
+    if (( n > 0 )); then
+        warn "$TA 還有 $n 個程序（登入中、背景、或 sudo 成 root 的）："
+        ta_procs | xargs -r ps -o pid=,user=,lstart=,cmd= -p 2>/dev/null | head -20 | sed 's/^/    /'
+        yes_no "要一併結束這些程序嗎？（不結束：已登入的連線還能用到登出）" && killit=1
+    fi
+    yes_no "確定執行？" || { say "已取消，什麼都沒改。"; return 1; }
+    say "  移除臨時帳號：$(ta_who)"
+    if [[ -e $TA_SUDO ]]; then   # 1. 先拿掉權限
+        run cp -p "$TA_SUDO" "/root/$(basename "$TA_SUDO").bak.$(date +%Y%m%d_%H%M%S)"
+        run rm -f "$TA_SUDO" || return 1
+    fi
+    (( has )) || { ok "已刪 $TA_SUDO"; return 0; }
+    run usermod -L -s /sbin/nologin "$TA" && run chage -E 0 "$TA" || return 1   # 2. 不能再登入
+    if (( killit )); then                                                          # 3. 結束程序
+        command -v loginctl >/dev/null && loginctl terminate-user "$TA" >/dev/null 2>&1
+        local p; for p in $(ta_procs); do kill -KILL "$p" 2>/dev/null; done
+        sleep 1
+    fi
+    if [[ $how == 2 ]]; then                                                       # 4. 刪帳號、家目錄封存
+        local home; home=$(getent passwd "$TA" | cut -d: -f6)
+        run userdel "$TA" || { err "userdel 失敗（多半是還有程序在跑）；帳號已鎖定、sudo 已移除"; return 1; }
+        if [[ -n $home && -d $home && $home != / ]]; then
+            mkdir -p "$TA_ARCHIVE" && chmod 700 "$TA_ARCHIVE"
+            run mv "$home" "$TA_ARCHIVE/${TA}_home_$(date +%Y%m%d_%H%M%S)" && say "  家目錄已封存到 $TA_ARCHIVE"
+        fi
+    fi
+    ok "$TA 已$([[ $how == 1 ]] && echo 鎖定 || echo 刪除)，sudo 設定已移除"
+}
+
+settings_menu() {
+    while true; do
+        echo
+        echo -e "${C_B}== 設定 ==${C_0}"
+        echo "  1) 建立臨時安裝帳號 $TA（測試機 1 個月／正式機 7 天、高權限、首登改密碼）"
+        echo "  2) 移除臨時安裝帳號 $TA（刪 sudo 設定＋鎖定或刪除）"
+        echo "  3) 看臨時安裝帳號現況"
+        echo "  4) 每個人的指令紀錄（history 帶時間＋每個指令寫 /var/log/cmdlog，含本人／來源 IP）"
+        echo "  0) 回主選單"
+        local c; IFS= read -r -p "請選擇：" c || { echo; return; }
+        case $(trim "$c") in
+            1) ta_create; pause;;
+            2) ta_remove; pause;;
+            3) if id "$TA" >/dev/null 2>&1 || [[ -e $TA_SUDO ]]; then ta_show; else say "$TA 不存在"; fi; pause;;
+            4) echo "會安裝 /etc/profile.d/zz-cmdlog.sh、/etc/rsyslog.d/cmdlog.conf、/etc/logrotate.d/cmdlog（先備份），必要時重啟 rsyslog"
+               yes_no "確定安裝？" && run_sub golive_check_linux --install-cmdlog; pause;;
+            0|q|Q) return;;
+            *) echo "請輸入 0～4";;
+        esac
+    done
 }
 
 main() {
@@ -351,6 +554,7 @@ main() {
         echo "  3) 建 VG / LV（開機自動掛載）"
         echo "  4) 上線前檢查"
         echo "  5) 看目前狀態"
+        echo "  6) 設定（臨時安裝帳號 $TA、每個人的指令紀錄）"
         echo "  A) 上線前檢查＋自動修正 → 出報告（不含 1～3；會改設定，先確認有 snapshot）"
         echo "  0) 離開"
         local c; IFS= read -r -p "請選擇：" c || { echo; break; }
@@ -360,9 +564,10 @@ main() {
             3) run_sub LINUX_init_vgcreate; pause;;
             4) run_sub golive_check_linux; pause;;
             5) show_status; pause;;
+            6) settings_menu;;
             a|A) run_sub golive_check_linux -F; pause;;
             0|q|Q) break;;
-            *) echo "請輸入 0～5 或 A";;
+            *) echo "請輸入 0～6 或 A";;
         esac
     done
     echo "結束。紀錄檔：$LOG"
