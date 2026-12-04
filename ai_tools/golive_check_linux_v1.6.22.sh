@@ -11,6 +11,12 @@ fi
 unset GL_BASH_REEXEC
 # ============================================================
 # 伺服器上線前檢查 v1.6.21（測試版）
+#   v1.6.22 2026-12-04（007T 實測）：指令紀錄設定檔 v3——每次登入跳「-bash: HISTSIZE: readonly variable」（範本 /etc/bashrc 自己也設 HISTSIZE、HISTTIMEFORMAT，
+#                      在我們上鎖之後才讀到）→ 改成「第一次出現提示字元」才把 history 設定蓋回並上鎖；掛勾（PROMPT_COMMAND、PS0、函式）照舊一開始就鎖。
+#                      不改 /etc/bashrc、/etc/profile。舊版（v2）裝過的主機 2.2 會判「要更新」，-F／--install-cmdlog 自動換新
+#                      同時加固（Antigravity 檢核＋裁判）：載入時已被別人鎖住的不硬改、留 syslog 警告；一律 builtin declare -g；開機檔改過 history 設定
+#                      → 上鎖後重新載入舊紀錄；promptvars 被關掉會開回；子 shell 帶 export 的舊旗標照樣記；bash 4.4 以前沒有 PS0 改成跑完補送；
+#                      登入時讀不到別人行程的 environ 不再印 Permission denied
 #   v1.6.21 2026-12-04（007T 實測）：①沒註冊（沒有 /etc/pki/consumer/cert.pem）就不呼叫 subscription-manager（內網連不到 Red Hat，每次卡約 2 分鐘、A 會叫好幾次）；
 #                      有註冊也最多等 30 秒，逾時寫「連不到註冊伺服器」算不合格 ②dnf／yum 安裝一律加逾時（單次連線 20 秒、整體 10 分鐘）
 #                      ③等比較久的步驟（第一次檢查、查註冊、跑註冊、裝套件）畫面印「正在做什麼」④自動設定失敗時，原因（輸出最後 3 行）印到畫面
@@ -109,7 +115,7 @@ unset GL_BASH_REEXEC
 # ============================================================
 
 # 不用 set -o pipefail：本腳本大量 `cmd | grep -q`，pipefail 會因 SIGPIPE 間歇誤判（v1.2 拿掉）
-GL_VER="1.6.21"                     # 版號（標題、報告都用這個）
+GL_VER="1.6.22"                     # 版號（標題、報告都用這個）
 umask 077
 if [[ $EUID -ne 0 ]]; then echo "請用 root 執行"; exit 1; fi
 
@@ -490,7 +496,7 @@ root_cron_has() { crontab -l -u root 2>/dev/null | grep -Ev '^\s*(#|$)' | grep -
 #   正式機另由 5.4 的 *.* 轉送 ArcSight（不加 stop，不會漏送）
 #   安裝：bash golive_check_linux_v*.sh --install-cmdlog（先備份到 /root/golive_backup_cmdlog_<時間>；失敗全部還原）
 # ============================================================
-CMDLOG_MARK="golive cmdlog v2"
+CMDLOG_MARK="golive cmdlog v3"   # v1.6.22 v2→v3：舊版裝的會被判「要更新」，-F 自動換新
 CMDLOG_PROFILE=/etc/profile.d/zz-cmdlog.sh
 CMDLOG_RSYS=/etc/rsyslog.d/cmdlog.conf
 CMDLOG_ROT=/etc/logrotate.d/cmdlog
@@ -500,24 +506,44 @@ CMDLOG_FACILITY=${CMDLOG_FACILITY:-local6}
 SELF="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
 
 cmdlog_profile_text() { sed "s/__FAC__/$CMDLOG_FACILITY/g" <<'__CMDLOG_PROFILE_EOF__'
-# /etc/profile.d/zz-cmdlog.sh — golive cmdlog v2（由 golive_check 安裝，勿手改；改了下次 -F 會蓋回）
+# /etc/profile.d/zz-cmdlog.sh — golive cmdlog v3（由 golive_check 安裝，勿手改；改了下次 -F 會蓋回）
 # 每個人的指令紀錄：history 帶時間、即時寫入、不互蓋；每個指令「執行前」另送 syslog（__FAC__ → /var/log/cmdlog）
 # 注意：這是「方便查」的紀錄，不是防竄改的稽核。不會記到：bash --norc、非 bash shell、ssh host "指令"、排程與腳本內部、
 #       set +o history 之後（只留一筆警告）。要完整且防竄改請用 auditd＋轉 ArcSight。
+# 上鎖（readonly）分兩段：記錄用的掛勾（PROMPT_COMMAND、PS0、函式）這裡就鎖；HISTSIZE 這類 history 設定等「第一次出現提示字元」才鎖
+#   ——後面還會讀 /etc/bashrc、~/.bashrc，裡面常有 HISTSIZE=…，太早鎖會每次登入跳「readonly variable」（v3，007T 實測）
 # 指令列上的密碼：常見寫法（password=、--password 、sshpass -p、IDENTIFIED BY）送 syslog 前會遮成 ****；~/.bash_history 仍是原文
 [ -n "${BASH_VERSION:-}" ] || return 0
 case $- in *i*) ;; *) return 0 ;; esac
-[ -n "${__CMDLOG_ON:-}" ] && return 0
+# 同一個 shell 只裝一次；比對 $$（被 export 到子 shell 的舊值擋不住子 shell 的紀錄）
+[ "${__CMDLOG_ON:-}" = "$$" ] && return 0
 
-HISTTIMEFORMAT='%F %T '
-HISTSIZE=10000
-HISTFILESIZE=10000
-HISTCONTROL=
-HISTIGNORE=
+__cmdlog_attr() {  # 印出變數屬性（r 唯讀、x export、n nameref…）；沒設＝空白
+    local f; f=$(builtin declare -p "$1" 2>/dev/null) || return 0
+    f=${f#declare -}; printf '%s' "${f%% *}"
+}
+__cmdlog_hset() {  # $1 名稱 $2 值 $3=lock 順便上鎖；已被別人鎖住：值一樣算成功，不一樣回 1（不硬改、不跳錯誤）
+    local f; f=$(__cmdlog_attr "$1")
+    case $f in *r*) [ "${!1}" = "$2" ]; return ;; esac
+    case $f in *[naAiluc]*) builtin unset -n "$1" 2>/dev/null; builtin unset -v "$1" 2>/dev/null ;; esac
+    if [ "${3:-}" = lock ]; then builtin declare -gr "$1=$2"; else builtin declare -g "$1=$2"; fi
+    case $f in *x*) builtin export "$1" ;; esac
+    return 0
+}
 # 一律寫到「目前帳號」自己的家目錄（su 不加 - 時 $HOME 還是原帳號，不能寫到別人的檔）
-HISTFILE=$(getent passwd "$(id -u)" | cut -d: -f6)/.bash_history
-[ "$HISTFILE" = /.bash_history ] && HISTFILE=$HOME/.bash_history
-shopt -s histappend promptvars
+__CMDLOG_HF=$(getent passwd "$(id -u)" | cut -d: -f6)/.bash_history
+[ "$__CMDLOG_HF" = /.bash_history ] && __CMDLOG_HF=$HOME/.bash_history
+__CMDLOG_BAD=   # 開機檔先鎖住、我們改不了的設定（第一次提示字元時寫一筆警告）
+__cmdlog_hset HISTTIMEFORMAT '%F %T ' || __CMDLOG_BAD="$__CMDLOG_BAD HISTTIMEFORMAT"
+__cmdlog_hset HISTSIZE 10000 || __CMDLOG_BAD="$__CMDLOG_BAD HISTSIZE"
+__cmdlog_hset HISTFILESIZE 10000 || __CMDLOG_BAD="$__CMDLOG_BAD HISTFILESIZE"
+__cmdlog_hset HISTCONTROL '' || __CMDLOG_BAD="$__CMDLOG_BAD HISTCONTROL"
+__cmdlog_hset HISTIGNORE '' || __CMDLOG_BAD="$__CMDLOG_BAD HISTIGNORE"
+__cmdlog_hset HISTFILE "$__CMDLOG_HF" || __CMDLOG_BAD="$__CMDLOG_BAD HISTFILE"
+builtin shopt -s histappend promptvars
+# bash 4.4 以前沒有 PS0：改成回到提示字元時才送（指令跑完才記，斷線／卡住的指令會漏）
+__CMDLOG_NOPS0=
+[ "${BASH_VERSINFO[0]}" -lt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -lt 4 ]; } && __CMDLOG_NOPS0=1
 # 不要在這裡 set -o history：開機檔讀到一半打開，會把這個檔本身每一行都寫進 history
 
 __cmdlog_who() {   # 本人：登入時核發的 loginuid（sudo／su 之後不變）→ SUDO_USER → logname
@@ -537,7 +563,7 @@ __cmdlog_ip() {    # 來源：logind 的 RemoteHost → utmp（who -m）→ SSH_
     if [ -z "$ip" ]; then
         p=$PPID
         while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null; do
-            e=$(tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | sed -n 's/^SSH_CLIENT=\([^ ]*\).*/\1/p')
+            e=$(tr '\0' '\n' 2>/dev/null < "/proc/$p/environ" | sed -n 's/^SSH_CLIENT=\([^ ]*\).*/\1/p')
             [ -n "$e" ] && { ip=$e; break; }
             p=$(awk '/^PPid:/{print $2}' "/proc/$p/status" 2>/dev/null)
         done
@@ -545,7 +571,7 @@ __cmdlog_ip() {    # 來源：logind 的 RemoteHost → utmp（who -m）→ SSH_
     ip=${ip//[^0-9A-Za-z.:_-]/_}
     printf '%s' "${ip:-local}"
 }
-__CMDLOG_ON=1
+__CMDLOG_ON=$$
 __CMDLOG_LOGIN=$(__cmdlog_who)
 __CMDLOG_IP=$(__cmdlog_ip)
 __CMDLOG_TTY=$(tty -s 2>/dev/null && tty); __CMDLOG_TTY=${__CMDLOG_TTY#/dev/}
@@ -553,6 +579,7 @@ __CMDLOG_SES=$(cat /proc/self/sessionid 2>/dev/null)
 __CMDLOG_HEAD="login=$__CMDLOG_LOGIN user=$(id -nu) ip=$__CMDLOG_IP tty=${__CMDLOG_TTY:-none} ses=${__CMDLOG_SES:-none} pid=$$"
 __CMDLOG_LAST=
 __CMDLOG_FIRST=1
+__CMDLOG_LK=
 __CMDLOG_HOFF=
 
 __cmdlog_send() {  # $1 = 指令文字；遮密碼、去控制字元，太長切段（UDP 轉 ArcSight 不超過一個封包）
@@ -580,8 +607,32 @@ __cmdlog_pre() {   # PS0：讀到指令、執行之前（斷線、reboot、卡�
     [[ $line =~ ^\ *[0-9]+\*?\ +[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9:]{8}\ (.*)$ ]] && line=${BASH_REMATCH[1]}
     __cmdlog_send "$line"
 }
+__cmdlog_lock() {    # 第一次出現提示字元（開機檔都讀完了）：history 設定蓋回我們的值再鎖（declare -g：一定鎖到全域）；
+                     # 已被別人鎖住的不硬改（不跳錯誤），留一筆警告
+    local bad=$__CMDLOG_BAD before
+    [ -n "$__CMDLOG_LK" ] && return 0
+    __CMDLOG_LK=1
+    before="$HISTFILE|$HISTSIZE|$HISTTIMEFORMAT"
+    __cmdlog_hset HISTTIMEFORMAT '%F %T ' lock || bad="$bad HISTTIMEFORMAT"
+    __cmdlog_hset HISTSIZE 10000 lock || bad="$bad HISTSIZE"
+    __cmdlog_hset HISTFILESIZE 10000 lock || bad="$bad HISTFILESIZE"
+    __cmdlog_hset HISTCONTROL '' lock || bad="$bad HISTCONTROL"
+    __cmdlog_hset HISTIGNORE '' lock || bad="$bad HISTIGNORE"
+    __cmdlog_hset HISTFILE "$__CMDLOG_HF" lock || bad="$bad HISTFILE"
+    builtin shopt -s histappend
+    # 開機檔改過 HISTFILE／HISTSIZE／HISTTIMEFORMAT：bash 啟動時是照它們的值載入舊紀錄的 → 照我們的值重新載入一次
+    #   （history -c 會把「本 session 新增筆數」歸零、-r 不算新增，之後 history -a 不會重複寫；裁判 12-04 判定＋test_cmdlog_ro 實測）
+    if [ "$before" != "$HISTFILE|$HISTSIZE|$HISTTIMEFORMAT" ] && [ -r "$HISTFILE" ]; then
+        builtin history -c; builtin history -r
+    fi
+    bad=$(printf '%s\n' $bad | sort -u | tr '\n' ' ')
+    [ -n "${bad// /}" ] && logger -p __FAC__.warning -t cmdlog -- "$__CMDLOG_HEAD pwd=${PWD//[^[:print:]]/?} cmd=[cmdlog] 警告：開機檔先把 ${bad}設成唯讀，沒辦法套用指令紀錄的設定" 2>/dev/null
+    return 0
+}
 __cmdlog_prompt() {  # 每次回到提示字元：把這次的指令寫進 ~/.bash_history，記下目前最後一筆
     local rc=$? line
+    __cmdlog_lock
+    builtin shopt -q promptvars || builtin shopt -s promptvars   # PS0 要靠它展開；被關掉就開回來
     # 有人 set +o history：從這裡沒辦法幫他打開（bash 跑完 PROMPT_COMMAND 會還原），只能留一筆警告
     if ! shopt -qo history; then
         [ -z "$__CMDLOG_HOFF" ] && logger -p __FAC__.warning -t cmdlog -- "$__CMDLOG_HEAD pwd=${PWD//[^[:print:]]/?} cmd=[cmdlog] 警告：history 被關閉（set +o history），之後的指令不會記錄，直到 set -o history 或重新登入" 2>/dev/null
@@ -590,7 +641,12 @@ __cmdlog_prompt() {  # 每次回到提示字元：把這次的指令寫進 ~/.ba
     __CMDLOG_HOFF=
     line=$(builtin history 1)
     if [ "$line" != "$__CMDLOG_LAST" ]; then
-        [ -z "$__CMDLOG_FIRST" ] && builtin history -a
+        if [ -z "$__CMDLOG_FIRST" ]; then
+            builtin history -a
+            if [ -n "$__CMDLOG_NOPS0" ]; then   # bash 4.4 以前沒有 PS0：跑完才補送
+                if [[ $line =~ ^\ *[0-9]+\*?\ +[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9:]{8}\ (.*)$ ]]; then __cmdlog_send "${BASH_REMATCH[1]}"; else __cmdlog_send "$line"; fi
+            fi
+        fi
         __CMDLOG_LAST=$line
     fi
     __CMDLOG_FIRST=
@@ -598,11 +654,19 @@ __cmdlog_prompt() {  # 每次回到提示字元：把這次的指令寫進 ~/.ba
 }
 
 logger -p __FAC__.info -t cmdlog -- "$__CMDLOG_HEAD pwd=${PWD//[^[:print:]]/?} cmd=[cmdlog] 開始 session" 2>/dev/null
-PROMPT_COMMAND="__cmdlog_prompt${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
-PS0='$(__cmdlog_pre)'"${PS0:-}"
-readonly HISTTIMEFORMAT HISTSIZE HISTFILESIZE HISTCONTROL HISTIGNORE HISTFILE PROMPT_COMMAND PS0
-readonly __CMDLOG_ON __CMDLOG_LOGIN __CMDLOG_IP __CMDLOG_TTY __CMDLOG_SES __CMDLOG_HEAD
-readonly -f __cmdlog_prompt __cmdlog_pre __cmdlog_send __cmdlog_who __cmdlog_ip
+# 掛勾一開始就鎖（晚鎖會被後面的開機檔蓋掉，連紀錄都沒了）；已被別人鎖住就不硬改，留警告
+case $(__cmdlog_attr PROMPT_COMMAND) in
+    *r*) logger -p __FAC__.warning -t cmdlog -- "$__CMDLOG_HEAD pwd=${PWD//[^[:print:]]/?} cmd=[cmdlog] 警告：PROMPT_COMMAND 已被設成唯讀，history 即時寫入與上鎖都掛不上" 2>/dev/null ;;
+    *) builtin declare -gr PROMPT_COMMAND="__cmdlog_prompt${PROMPT_COMMAND:+; $PROMPT_COMMAND}" ;;
+esac
+if [ -z "$__CMDLOG_NOPS0" ]; then
+    case $(__cmdlog_attr PS0) in
+        *r*) logger -p __FAC__.warning -t cmdlog -- "$__CMDLOG_HEAD pwd=${PWD//[^[:print:]]/?} cmd=[cmdlog] 警告：PS0 已被設成唯讀，指令執行前送 syslog 掛不上" 2>/dev/null ;;
+        *) builtin declare -gr PS0='$(__cmdlog_pre)'"${PS0:-}" ;;
+    esac
+fi
+builtin readonly __CMDLOG_ON __CMDLOG_LOGIN __CMDLOG_IP __CMDLOG_TTY __CMDLOG_SES __CMDLOG_HEAD __CMDLOG_HF __CMDLOG_NOPS0
+builtin readonly -f __cmdlog_prompt __cmdlog_pre __cmdlog_send __cmdlog_who __cmdlog_ip __cmdlog_lock __cmdlog_hset __cmdlog_attr
 __CMDLOG_PROFILE_EOF__
 }
 

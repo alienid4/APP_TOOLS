@@ -10,16 +10,17 @@ if [ -z "${BASH_VERSION:-}" ] || case ":${SHELLOPTS:-}:" in *:posix:*) true;; *)
 fi
 unset GL_BASH_REEXEC
 # =============================================================================
-# LINUX_init_menu_v1.4.6.sh  2026-12-04
+# LINUX_init_menu_v1.4.7.sh  2026-12-04
 # 新機初始化選單（一問一答）：
 #   1) 設定 IP（nmcli）   2) 設定 hostname   3) 建 VG / LV（呼叫 LINUX_init_vgcreate_v*.sh）
 #   4) 上線前檢查（golive_check_linux_v*.sh） 5) 看目前狀態   6) 設定（臨時安裝帳號、指令紀錄、syslog 轉送 ArcSight、安裝防毒、安裝 EDR）
 #   A) 全部做完（只在開頭問一次主機名，已正確就不問）：建臨時帳號→Satellite 註冊→裝防毒→檢查→自動設定→裝 EDR→再檢查出報告→印雜湊值→自動重開機；缺資料就跳過，列在報告最上面
 #   B) 同 A，但做完不重開機   0) 離開
 # 每一步都有預設值；變更前先列出要執行的指令，輸入 y 才做；紀錄寫 /var/log/LINUX_init_menu.log
-# 用法：sudo bash LINUX_init_menu_v1.4.6.sh            （加 --no-reboot：A 做完也不重開機，同 B）
+# 用法：sudo bash LINUX_init_menu_v1.4.7.sh            （加 --no-reboot：A 做完也不重開機，同 B）
 # 注意：改 IP 會讓用舊 IP 連進來的 SSH 斷線，建議在 vCenter 主控台（Web Console）做。
 # 只支援 NetworkManager 管理的一般乙太網卡（VM 單一 vmxnet3；VLAN 在 vSphere 埠群組做）。
+# v1.4.7 2026-12-04（007T 實測）：裝防毒 rpm 改 dnf --disablerepo='*'（範本光碟來源 file:///mnt/… 啟用沒掛，dnf 讀 metadata 整個失敗），不成功且 rpm -ivh --test 過就改 rpm -ivh；A 偵測「光碟來源啟用但沒掛」列成手動項（不改 repo 檔）
 # v1.4.6 2026-12-04（007T 實測）：①A 先註冊 Satellite（先改 DNS）再裝防毒（原本註冊排在後面，沒套件來源 dnf 裝防毒失敗）②dnf 加逾時（單次 20 秒、整體 10 分鐘），失敗把原因印到畫面 ③golive_site.conf 不是 600：root 擁有就自動 chmod 600，否則大字提示「chmod 600 後重按 A」
 # v1.4.5 2026-12-04：用 sh 執行（007T 實測 sh LINUX_init_menu 第 100 行 <( ) 語法錯誤：RHEL 的 sh＝bash posix 模式）→ 最前面自動改用 bash 重跑
 # v1.4.4 2026-12-04：目標「除了 IP，按 A 全部搞定」（使用者 12-04 定）：①A 開頭問一次主機名（已正確就不問：格式對、不是 localhost／範本名、測試機以 t 結尾、正式機不像測試機）
@@ -670,14 +671,16 @@ av_install() {   # $1＝auto：不問（多支取版號最大、不 y/N）
     fi
     local pm=dnf; command -v dnf >/dev/null || pm=yum
     echo; echo -e "${C_B}== 確認：將執行下列指令 ==${C_0}"
-    echo "  $pm -y install $R    ← ${nm#ds_agent }"
+    echo "  $pm -y --disablerepo='*' install $R    ← ${nm#ds_agent }（不讀任何套件來源；不成功且 rpm --test 通過就改用 rpm -ivh）"
     echo "  systemctl enable --now ds_agent"
     (( auto )) || yes_no "確定安裝？" || { say "已取消，什麼都沒改。"; return 1; }
-    a_need_sat && warn "這台還沒註冊 Satellite（沒有套件來源）：防毒需要的相依套件可能裝不起來"
     say "  安裝中（最多 10 分鐘，畫面不會動；輸出寫在 $LOG）…"
-    # v1.4.6（007T）：沒有套件來源時 dnf 會一直重試 → 單次連線 20 秒、只重試 1 次、整體 10 分鐘；失敗把原因印到畫面
+    # v1.4.7（007T）：本機 rpm 不讀 repo——範本的光碟來源（file:///mnt/…）啟用但沒掛，dnf 讀 metadata 就整個失敗；相依套件本機已齊
     local l0 irc=0 why i0=$SECONDS; l0=$(wc -l < "$LOG" 2>/dev/null) || l0=0
-    run timeout -k 10 600 "$pm" -y --setopt=timeout=20 --setopt=retries=1 install "$R" || irc=$?
+    run timeout -k 10 600 "$pm" -y --disablerepo='*' --setopt=timeout=20 --setopt=retries=1 install "$R" || irc=$?
+    if (( irc )) && say "  $pm 沒裝成（rc=$irc），用 rpm -ivh --test 檢查相依…" && run rpm -ivh --test "$R"; then
+        say "  相依套件已齊，改用 rpm -ivh 安裝"; irc=0; run timeout -k 10 600 rpm -ivh "$R" || irc=$?
+    fi
     if (( irc )); then
         why=$(tail -n +"$((l0 + 1))" "$LOG" 2>/dev/null | grep -iE 'error|problem|nothing provides|conflict|cannot|failed|錯誤|無法|找不到|沒有' | grep -v '指令失敗' | tail -n 3)
         [[ -n $why ]] || why=$(tail -n +"$((l0 + 1))" "$LOG" 2>/dev/null | grep -v '指令失敗' | tail -n 3)
@@ -699,6 +702,21 @@ av_install() {   # $1＝auto：不問（多支取版號最大、不 y/N）
 # ---------- v1.4.6（007T 12-04）：A 前置檢查 ----------
 a_need_sat() {   # RHEL、有 subscription-manager、還沒有註冊憑證 → 要先註冊（不呼叫 subscription-manager：沒註冊時它會連 Red Hat 卡約 2 分鐘）
     [[ -f ${LIM_REDHAT_FILE:-/etc/redhat-release} ]] && command -v subscription-manager >/dev/null 2>&1 && [[ ! -s ${LIM_SAT_CERT:-/etc/pki/consumer/cert.pem} ]]
+}
+a_media_check() {   # v1.4.7（007T）：範本的光碟來源（baseurl=file://…）啟用但沒掛 → 之後所有 dnf 都失敗；只列出、不改 repo 檔（手動，跟 Satellite 註冊一起處理）
+    local d=${LIM_REPO_DIR:-/etc/yum.repos.d} bad="" id p
+    [[ -d $d ]] || return 0
+    while IFS='|' read -r id p; do
+        [[ -d $p && -n $(ls -A "$p" 2>/dev/null) ]] || bad+="${bad:+、}$id（$p）"
+    done < <(awk '
+        function out() { if (id != "" && en && url ~ /^file:\/\//) { sub(/^file:\/\//, "", url); print id "|" url } }
+        FNR == 1 { out(); id = "" }
+        /^[ \t]*\[/ { out(); id = $0; gsub(/^[ \t]*\[|\][ \t\r]*$/, "", id); en = 1; url = ""; next }
+        /^[ \t]*enabled[ \t]*=/ { v = $0; sub(/^[^=]*=[ \t]*/, "", v); en = (v ~ /^(1|[Yy]es|[Tt]rue)/); next }
+        /^[ \t]*baseurl[ \t]*=/ { v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t\r]+$/, "", v); url = v; next }
+        END { out() }' "$d"/*.repo 2>/dev/null)
+    [[ -z $bad ]] && return 0
+    note "本機光碟來源已啟用但沒有掛載：$bad → 之後所有 dnf 都會失敗。手動：掛上光碟，或把該 repo 改 enabled=0（跟 Satellite 註冊一起處理）"
 }
 a_conf_perm() {   # golive_site.conf 內含密碼：不是 root 600 時，臨時帳號、root 密碼、SNMP 都會被跳過
     # root 擁有、別人不能寫的一般檔（640、644、700…）→ 直接改成 600（只會更嚴；內容本來就只該給 root 看）
@@ -807,7 +825,7 @@ do_all() {   # A：只在開頭問一次主機名。建臨時帳號 → 裝防�
         gated=1; warn "root 密碼狀態：${rps#* * }"; warn "→ 這台不做任何自動設定（不改主機名、不建臨時帳號、不裝防毒／EDR），只檢查出報告、不重開機"
     fi
     if [[ -z $gated ]]; then
-    a_conf_perm
+    a_conf_perm; a_media_check
     echo; echo -e "${C_B}== 0/4 主機名 ==${C_0}"
     a_hostname "$env"
     echo; echo -e "${C_B}== 1/4 臨時安裝帳號 $TA ==${C_0}"
