@@ -10,16 +10,17 @@ if [ -z "${BASH_VERSION:-}" ] || case ":${SHELLOPTS:-}:" in *:posix:*) true;; *)
 fi
 unset GL_BASH_REEXEC
 # =============================================================================
-# LINUX_init_menu_v1.4.5.sh  2026-12-04
+# LINUX_init_menu_v1.4.6.sh  2026-12-04
 # 新機初始化選單（一問一答）：
 #   1) 設定 IP（nmcli）   2) 設定 hostname   3) 建 VG / LV（呼叫 LINUX_init_vgcreate_v*.sh）
 #   4) 上線前檢查（golive_check_linux_v*.sh） 5) 看目前狀態   6) 設定（臨時安裝帳號、指令紀錄、syslog 轉送 ArcSight、安裝防毒、安裝 EDR）
-#   A) 全部做完（只在開頭問一次主機名，已正確就不問）：建臨時帳號→裝防毒→檢查→自動設定→裝 EDR→再檢查出報告→印雜湊值→自動重開機；缺資料就跳過，列在報告最上面
+#   A) 全部做完（只在開頭問一次主機名，已正確就不問）：建臨時帳號→Satellite 註冊→裝防毒→檢查→自動設定→裝 EDR→再檢查出報告→印雜湊值→自動重開機；缺資料就跳過，列在報告最上面
 #   B) 同 A，但做完不重開機   0) 離開
 # 每一步都有預設值；變更前先列出要執行的指令，輸入 y 才做；紀錄寫 /var/log/LINUX_init_menu.log
-# 用法：sudo bash LINUX_init_menu_v1.4.5.sh            （加 --no-reboot：A 做完也不重開機，同 B）
+# 用法：sudo bash LINUX_init_menu_v1.4.6.sh            （加 --no-reboot：A 做完也不重開機，同 B）
 # 注意：改 IP 會讓用舊 IP 連進來的 SSH 斷線，建議在 vCenter 主控台（Web Console）做。
 # 只支援 NetworkManager 管理的一般乙太網卡（VM 單一 vmxnet3；VLAN 在 vSphere 埠群組做）。
+# v1.4.6 2026-12-04（007T 實測）：①A 先註冊 Satellite（先改 DNS）再裝防毒（原本註冊排在後面，沒套件來源 dnf 裝防毒失敗）②dnf 加逾時（單次 20 秒、整體 10 分鐘），失敗把原因印到畫面 ③golive_site.conf 不是 600：root 擁有就自動 chmod 600，否則大字提示「chmod 600 後重按 A」
 # v1.4.5 2026-12-04：用 sh 執行（007T 實測 sh LINUX_init_menu 第 100 行 <( ) 語法錯誤：RHEL 的 sh＝bash posix 模式）→ 最前面自動改用 bash 重跑
 # v1.4.4 2026-12-04：目標「除了 IP，按 A 全部搞定」（使用者 12-04 定）：①A 開頭問一次主機名（已正確就不問：格式對、不是 localhost／範本名、測試機以 t 結尾、正式機不像測試機）
 #                  ②最後自動重開機（SELinux、核心模組要重開才完全生效）：重開前印報告位置與 SHA-256，倒數 15 秒可輸入 n 取消；B 或 --no-reboot＝不重開
@@ -672,8 +673,20 @@ av_install() {   # $1＝auto：不問（多支取版號最大、不 y/N）
     echo "  $pm -y install $R    ← ${nm#ds_agent }"
     echo "  systemctl enable --now ds_agent"
     (( auto )) || yes_no "確定安裝？" || { say "已取消，什麼都沒改。"; return 1; }
-    say "  安裝中（約 1 分鐘，畫面不會動；輸出寫在 $LOG）…"
-    run "$pm" -y install "$R" || return 1
+    a_need_sat && warn "這台還沒註冊 Satellite（沒有套件來源）：防毒需要的相依套件可能裝不起來"
+    say "  安裝中（最多 10 分鐘，畫面不會動；輸出寫在 $LOG）…"
+    # v1.4.6（007T）：沒有套件來源時 dnf 會一直重試 → 單次連線 20 秒、只重試 1 次、整體 10 分鐘；失敗把原因印到畫面
+    local l0 irc=0 why i0=$SECONDS; l0=$(wc -l < "$LOG" 2>/dev/null) || l0=0
+    run timeout -k 10 600 "$pm" -y --setopt=timeout=20 --setopt=retries=1 install "$R" || irc=$?
+    if (( irc )); then
+        why=$(tail -n +"$((l0 + 1))" "$LOG" 2>/dev/null | grep -iE 'error|problem|nothing provides|conflict|cannot|failed|錯誤|無法|找不到|沒有' | grep -v '指令失敗' | tail -n 3)
+        [[ -n $why ]] || why=$(tail -n +"$((l0 + 1))" "$LOG" 2>/dev/null | grep -v '指令失敗' | tail -n 3)
+        (( (irc == 124 || irc == 137) && SECONDS - i0 >= 590 )) && why="超過 10 分鐘被中止（連不到套件來源？Satellite 註冊了嗎？）"$'\n'"$why"
+        why=$(sed -E 's/\x1b\[[0-9;?]*[ -\/]*[@-~]//g' <<<"$why" | tr -d '\000-\010\013-\037\177')
+        say "  dnf 失敗原因："; sed 's/^/    /' <<<"$why"
+        LAST_ERR="dnf 安裝失敗（rc=$irc）：$(tail -n 1 <<<"$why" | cut -c1-200)"
+        return 1
+    fi
     rpm -q ds_agent >/dev/null 2>&1 || { err "裝完 rpm -q ds_agent 還是查不到，詳見 $LOG"; return 1; }
     run systemctl enable ds_agent
     systemctl is-active --quiet ds_agent 2>/dev/null || run systemctl start ds_agent
@@ -681,6 +694,31 @@ av_install() {   # $1＝auto：不問（多支取版號最大、不 y/N）
     if systemctl is-active --quiet ds_agent 2>/dev/null; then ok "防毒已安裝：$(rpm -q ds_agent)，服務執行中、開機啟動 $(systemctl is-enabled ds_agent 2>/dev/null)"
     else err "已安裝但服務沒起來：systemctl status ds_agent、journalctl -u ds_agent -n 30"; return 1; fi
     say "  提醒：服務在跑不等於已註冊到防毒管理主機，註冊（啟用）照防毒管理者的步驟做"
+}
+
+# ---------- v1.4.6（007T 12-04）：A 前置檢查 ----------
+a_need_sat() {   # RHEL、有 subscription-manager、還沒有註冊憑證 → 要先註冊（不呼叫 subscription-manager：沒註冊時它會連 Red Hat 卡約 2 分鐘）
+    [[ -f ${LIM_REDHAT_FILE:-/etc/redhat-release} ]] && command -v subscription-manager >/dev/null 2>&1 && [[ ! -s ${LIM_SAT_CERT:-/etc/pki/consumer/cert.pem} ]]
+}
+a_conf_perm() {   # golive_site.conf 內含密碼：不是 root 600 時，臨時帳號、root 密碼、SNMP 都會被跳過
+    # root 擁有、別人不能寫的一般檔（640、644、700…）→ 直接改成 600（只會更嚴；內容本來就只該給 root 看）
+    # 別人能寫、不是 root 擁有、或是連結 → 不動（內容可能被改過，改權限不代表可信），大字提示先看內容、寫進報告
+    local c=$TA_CONF own perm how
+    [[ -e $c || -L $c ]] || return 0
+    if [[ -L $c ]]; then own=連結; perm="→ $(readlink "$c")"; how="刪掉這個連結，把實體檔 golive_site.conf 放在這裡（root 擁有、chmod 600）"
+    else
+        read -r own perm < <(stat -c '%U %a' "$c" 2>/dev/null) || return 0
+        [[ $own == root && ( $perm == 600 || $perm == 400 ) ]] && return 0
+        if [[ -f $c && $own == root ]] && (( (8#$perm & 8#022) == 0 )) && run chmod 600 "$c"; then
+            ok "golive_site.conf 權限 $perm → 600（內含密碼只給 root 讀；不改的話臨時帳號、root 密碼、SNMP 都會被跳過）"; return 0; fi
+        how="先打開確認內容沒被別人改過，再 chown root:root $c; chmod 600 $c"
+    fi
+    echo -e "${C_R}################################################################${C_0}"
+    echo -e "${C_R}#  $c：$own $perm${C_0}"
+    echo -e "${C_R}#  → 臨時帳號、root 密碼、SNMP community 都會跳過${C_0}"
+    echo -e "${C_R}#  請：$how，然後重按 A${C_0}"
+    echo -e "${C_R}################################################################${C_0}"
+    note "golive_site.conf 不是 root 擁有的 600（$own $perm）：臨時帳號、root 密碼、SNMP 都跳過；$how，然後重按 A"
 }
 
 # ---------- A 開頭問主機名（v1.4.4）：看起來已正確就不問 ----------
@@ -762,25 +800,34 @@ do_all() {   # A：只在開頭問一次主機名。建臨時帳號 → 裝防�
            elif (( prc != 0 )); then note "判斷正式／測試時主程式出錯（rc=$prc：${x:-原因見 $LOG}；可能是 golive_site.conf 語法或權限問題）：臨時帳號、EDR 沒做；檢查以正式機（最嚴）標準"
            else note "正式／測試判斷不出來（golive_site.conf 的 GOLIVE_ENV、SITE_MAP 第三欄都沒有）：臨時帳號、EDR 沒做；檢查以正式機（最嚴）標準"; fi ;;
     esac
-    local rps gated=""   # 老賈 12-04：root 已被別人改過（可能已交 PAM）或紀錄檔壞掉 → 什麼都不改，只檢查出報告、不重開
+    local rps gated="" sat_to=""   # 老賈 12-04：root 已被別人改過（可能已交 PAM）或紀錄檔壞掉 → 什麼都不改，只檢查出報告、不重開
     rps=$(bash "$f" --root-pw-state 2>/dev/null </dev/null | tail -n 1)
     if [[ $rps != "set_by_golive mark=1 "* && $rps != "unknown mark=0 "* ]]; then   # 白名單：查不出來（空白、主程式出錯）一律當已回收
         [[ -n $rps ]] || rps="x y 查不出 root 密碼狀態（主程式 --root-pw-state 沒有回應），當作已回收"
         gated=1; warn "root 密碼狀態：${rps#* * }"; warn "→ 這台不做任何自動設定（不改主機名、不建臨時帳號、不裝防毒／EDR），只檢查出報告、不重開機"
     fi
     if [[ -z $gated ]]; then
-    echo; echo -e "${C_B}== 0/3 主機名 ==${C_0}"
+    a_conf_perm
+    echo; echo -e "${C_B}== 0/4 主機名 ==${C_0}"
     a_hostname "$env"
-    echo; echo -e "${C_B}== 1/3 臨時安裝帳號 $TA ==${C_0}"
+    echo; echo -e "${C_B}== 1/4 臨時安裝帳號 $TA ==${C_0}"
     if [[ -n $env ]]; then
         TA_RES=""; ta_auto "$env"; case $TA_RES in "（資訊）"*) say "$TA_RES";; *) note "$TA_RES";; esac
     fi
-    echo; echo -e "${C_B}== 2/3 防毒 ==${C_0}"
+    echo; echo -e "${C_B}== 2/4 Satellite 註冊（先有套件來源，防毒的相依套件才裝得起來）==${C_0}"
+    if a_need_sat; then   # v1.4.6（007T）：原本註冊在主程式裡、排在裝防毒之後 → 沒套件來源，dnf 裝防毒失敗
+        say "這台還沒註冊：先改 DNS（註冊要連得到 Satellite），再跑註冊；主程式等一下會再檢查一次"
+        run_sub golive_check_linux --fix-item dns </dev/null || warn "DNS 沒改成（原因見上面）；照樣試註冊，主程式等一下會再檢查 DNS"
+        local s0=$SECONDS
+        run_sub golive_check_linux --fix-item satellite </dev/null || warn "Satellite 這次沒註冊成功（原因見上面）；主程式等一下會再試一次並寫進報告"
+        (( SECONDS - s0 >= 1400 )) && sat_to=1   # 註冊腳本跑滿 25 分鐘逾時 → 主程式不要再等一次
+    else say "已有註冊憑證（或不是 RHEL），略過前置註冊；註冊是否有效由主程式檢查"; fi
+    echo; echo -e "${C_B}== 3/4 防毒 ==${C_0}"
     if rpm -q ds_agent >/dev/null 2>&1; then say "防毒已安裝：$(rpm -q ds_agent)，不重裝"
     else LAST_ERR=""; av_install auto || note "防毒沒裝：${LAST_ERR:-原因見 $LOG}"; fi
     fi
-    echo; echo -e "${C_B}== 3/3 $( [[ -n $gated ]] && echo "只檢查出報告（不自動修正）" || echo "檢查 → 自動修正 → EDR → 再檢查出報告" ) ==${C_0}"
-    local rc=0; GL_A_RESULT=$res GL_A_NOTES=$notes GL_A_NOENV=$( [[ -z $env ]] && echo 1 ) run_sub golive_check_linux -F --auto -e "${env:-PROD}" -m "選單 A 自動執行" </dev/null || rc=$?
+    echo; echo -e "${C_B}== 4/4 $( [[ -n $gated ]] && echo "只檢查出報告（不自動修正）" || echo "檢查 → 自動修正 → EDR → 再檢查出報告" ) ==${C_0}"
+    local rc=0; GL_SAT_TIMEDOUT=$sat_to GL_A_RESULT=$res GL_A_NOTES=$notes GL_A_NOENV=$( [[ -z $env ]] && echo 1 ) run_sub golive_check_linux -F --auto -e "${env:-PROD}" -m "選單 A 自動執行" </dev/null || rc=$?
     a_finish "$res" "$mode" "${rc:-0}"
     return $rc
 }

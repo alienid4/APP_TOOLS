@@ -10,7 +10,10 @@ if [ -z "${BASH_VERSION:-}" ] || case ":${SHELLOPTS:-}:" in *:posix:*) true;; *)
 fi
 unset GL_BASH_REEXEC
 # ============================================================
-# 伺服器上線前檢查 v1.6.20（測試版）
+# 伺服器上線前檢查 v1.6.21（測試版）
+#   v1.6.21 2026-12-04（007T 實測）：①沒註冊（沒有 /etc/pki/consumer/cert.pem）就不呼叫 subscription-manager（內網連不到 Red Hat，每次卡約 2 分鐘、A 會叫好幾次）；
+#                      有註冊也最多等 30 秒，逾時寫「連不到註冊伺服器」算不合格 ②dnf／yum 安裝一律加逾時（單次連線 20 秒、整體 10 分鐘）
+#                      ③等比較久的步驟（第一次檢查、查註冊、跑註冊、裝套件）畫面印「正在做什麼」④自動設定失敗時，原因（輸出最後 3 行）印到畫面
 #   v1.6.20 2026-12-04：用 sh 執行（RHEL 的 sh＝bash posix 模式，不支援 <( )）→ 最前面自動改用 bash 重跑（007T 實測選單踩到）
 #   v1.6.19 2026-12-04：目標「除了 IP，選單 A 全部搞定」（使用者 12-04 定）——-F／選單 A 再多自動設定（各自先備份、驗證失敗還原）：
 #                      1.10 SNMP：沒裝就裝、註解 public、寫入 golive_site.conf 的 community（值不進任何報告／log）、啟動 snmpd（--fix-item snmp）
@@ -106,7 +109,7 @@ unset GL_BASH_REEXEC
 # ============================================================
 
 # 不用 set -o pipefail：本腳本大量 `cmd | grep -q`，pipefail 會因 SIGPIPE 間歇誤判（v1.2 拿掉）
-GL_VER="1.6.20"                     # 版號（標題、報告都用這個）
+GL_VER="1.6.21"                     # 版號（標題、報告都用這個）
 umask 077
 if [[ $EUID -ne 0 ]]; then echo "請用 root 執行"; exit 1; fi
 
@@ -121,6 +124,27 @@ EXPECT_DNS=""                         # 1.3  強制指定 DNS；空白＝依 gol
 # 【公司內部值】由同目錄 golive_site.conf 讀入（不進 git；範本 golive_site.conf.example）
 # ============================================================
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# v1.6.21（007T）：等比較久的步驟印「正在做什麼」——寫到終端機（第一次檢查、自動設定的輸出會被收進檔案，寫 stdout 看不到）；沒有終端機就寫 stderr
+wait_msg() {   # JSON／只讀查詢模式不印（給 WEBITv3 讀的，不要多東西）
+    [[ ${SC_MODE:-} == json || ${SC_MODE:-} == rootpw ]] && return 0
+    { printf '      … %s\n' "$*" > /dev/tty; } 2>/dev/null || printf '      … %s\n' "$*" >&2; }
+SM_TIMEOUT=30   # subscription-manager 最多等幾秒
+sm_query() {   # 1.16 共用：設 SM_CODE（ok／none 沒裝／unreg 沒憑證／timeout／err 讀不到狀態／status 狀態不合格）、SM_ST、SM_WHY（給人看的一句）；回 0＝已註冊
+    SM_ST=""; SM_CODE=err; local o r=0
+    command -v subscription-manager >/dev/null 2>&1 || { SM_CODE=none; SM_WHY="沒有 subscription-manager"; return 1; }
+    # 沒註冊就不問伺服器：內網連不到 subscription.rhsm.redhat.com，status 會卡約 2 分鐘才回（007T 實測）
+    [[ -s /etc/pki/consumer/cert.pem ]] || { SM_CODE=unreg; SM_WHY="未註冊（沒有 /etc/pki/consumer/cert.pem，沒有問註冊伺服器）"; return 1; }
+    wait_msg "查註冊狀態（subscription-manager status，最多 ${SM_TIMEOUT} 秒）"
+    o=$(LC_ALL=C timeout -k 5 "$SM_TIMEOUT" subscription-manager status 2>&1) || r=$?
+    if (( r == 124 || r == 137 )); then SM_CODE=timeout; SM_WHY="連不到註冊伺服器（subscription-manager status 等了 ${SM_TIMEOUT} 秒沒回應）"; return 1; fi
+    SM_ST=$(awk -F: '/Overall Status/{gsub(/^ +| +$/,"",$2);print $2;exit}' <<<"$o")
+    if [[ -z $SM_ST ]]; then   # 沒有 Overall Status：連線被拒、TLS、DNS 等立即失敗 → 帶出第一行錯誤（不當成未註冊，也不重跑註冊）
+        SM_WHY="subscription-manager 讀不到註冊狀態（rc=$r）：$(grep -v '^[[:space:]]*$' <<<"$o" | head -n 1 | tr -d '\000-\037\177' | cut -c1-150)"; return 1; fi
+    SM_CODE=status; SM_WHY="Overall Status: $SM_ST"
+    [[ $SM_ST == Current || $SM_ST == Registered ]] || { [[ $SM_ST == Disabled ]] && grep -qi 'Simple Content Access' <<<"$o"; } || return 1
+    SM_CODE=ok
+}
+PKG_TIMEOUT=600   # 裝套件整體最多幾秒；dnf／yum 另設單次連線 20 秒、只重試 1 次（沒有套件來源時不要卡很久）
 SITE_CONF="$SCRIPT_DIR/golive_site.conf"   # 固定同目錄，不接受環境變數覆寫（裁判 2026-12-02）
 # v1.6.8：只跑主機概況（-s／--sitecheck-json）時設定檔可以沒有（只少了機房／網段區分）；有的話照樣驗權限
 SC_MODE=""; for _a in "$@"; do case $_a in -s|--sitecheck) SC_MODE=html;; --sitecheck-json) SC_MODE=json;; --root-pw-state) SC_MODE=rootpw;; --install-cmdlog) SC_MODE=cmdlog;; --install-arcsight) SC_MODE=arcsight;; --install-edr) SC_MODE=edr;; esac; done
@@ -250,7 +274,7 @@ FCB_KB_VER=( 'grep -E "^\[Manager\]|^CtrlAltDelBurstAction" /etc/systemd/system.
 # -F 可自動修的 FCB 項次（兩個陣列同索引）：只收「有官方／公司寫好的修法、可重跑、不會動到帳號密碼網路」的
 FCB_AUTO_ID=(  'FCB-01-002-0017' 'TWGCB-01-012-0132' )
 FCB_AUTO_CMD=( '{ [ -f /etc/systemd/system.conf ] || printf "[Manager]\n" > /etc/systemd/system.conf; } && { grep -q "^CtrlAltDelBurstAction=none" /etc/systemd/system.conf || echo "CtrlAltDelBurstAction=none" >> /etc/systemd/system.conf; } && systemctl mask ctrl-alt-del.target && systemctl daemon-reexec'
-               'rpm -q audit audit-libs >/dev/null 2>&1 || { command -v dnf >/dev/null && dnf -y install audit audit-libs || yum -y install audit audit-libs; }' )
+               'rpm -q audit audit-libs >/dev/null 2>&1 || if command -v dnf >/dev/null; then timeout -k 10 600 dnf -y --setopt=timeout=20 --setopt=retries=1 install audit audit-libs; else timeout -k 10 600 yum -y --setopt=timeout=20 --setopt=retries=1 install audit audit-libs; fi' )
 GCB_REF="$SCRIPT_DIR/gcb_ref_rhel9.json"   # TWGCB-01-012 官方說明文件轉檔（公司內部才有；沒有時第 6 頁只顯示項次）
 # 重跑 FCB：先確認 /opt/fcb 與 fcbrhel.sh 是 root 的、別人不可寫，才以 root 執行
 FCB_RERUN='[ -f /opt/fcb/fcbrhel.sh ] && [ ! -L /opt/fcb/fcbrhel.sh ] && [ "$(stat -c %U /opt/fcb/fcbrhel.sh)" = root ] && [ "$(stat -c %U /opt/fcb)" = root ] && ! stat -c %A /opt/fcb /opt/fcb/fcbrhel.sh | cut -c6,9 | grep -q w && mkdir -p /root/cronjob/logs && /usr/bin/flock -w 0 /root/cronjob/logs/fcbrhel.lock sh /opt/fcb/fcbrhel.sh > /root/cronjob/logs/fcbrhel.log 2>&1'
@@ -333,10 +357,10 @@ case "$OS_TYPE" in
 esac
 if [[ $OS_FAMILY == deb ]]; then
     BASHRC="/etc/bash.bashrc"; PKGS="$PKGS_DEB"; SNMP_SVC="snmpd"; CHRONY_SVC="chrony"
-    CHRONY_CONF="/etc/chrony/chrony.conf"; PKG_INSTALL="apt-get install -y"
+    CHRONY_CONF="/etc/chrony/chrony.conf"; PKG_INSTALL="apt-get install -y"; PKG_RUN="timeout -k 10 $PKG_TIMEOUT apt-get install -y"
 else
     BASHRC="/etc/bashrc"; PKGS="$PKGS_RHEL"; SNMP_SVC="snmpd"; CHRONY_SVC="chronyd"
-    CHRONY_CONF="/etc/chrony.conf"; PKG_INSTALL="dnf install -y"
+    CHRONY_CONF="/etc/chrony.conf"; PKG_INSTALL="dnf install -y"; PKG_RUN="timeout -k 10 $PKG_TIMEOUT dnf install -y --setopt=timeout=20 --setopt=retries=1"
 fi
 SNMP_CONF="/etc/snmp/snmpd.conf"
 SNMP_PUB_RE='^[[:space:]]*((ro|rw)community6?[[:space:]]+public([[:space:]]|$)|com2sec6?[[:space:]]+(-Cn[[:space:]]+[^[:space:]]+[[:space:]]+)?[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+public([[:space:]]|$)|com2sec6?[[:space:]]+notConfigUser)'   # 3.4 檢查與自動設定共用（v1.6.18）
@@ -1051,11 +1075,10 @@ rpt_item "1.16" "註冊（有版權）"
 # Satellite 註冊是一次性動作（register_satellite.sh 內沒有 cron，2026-12-02 測試機實查），只看目前註冊狀態
 if [[ $OS_FAMILY == rhel ]] && command -v subscription-manager >/dev/null; then
     rpt_cmd "subscription-manager status" "ls -l /opt/register_satellite/register_satellite.sh /opt/register_satellite*.tgz /opt/register_satellite*.tar.gz"
-    SMS=$(subscription-manager status 2>&1); SMO=$(awk -F: '/Overall Status/{gsub(/^ +| +$/,"",$2);print $2;exit}' <<<"$SMS")
-    if [[ $SMO == Current || $SMO == Registered ]] || { [[ $SMO == Disabled ]] && grep -qi 'Simple Content Access' <<<"$SMS"; }; then
-        done_item "1.16" "註冊（Satellite）" PASS "Overall Status: $SMO" "Current／Registered" ""
+    if sm_query; then   # v1.6.21：沒註冊不問伺服器、有註冊最多等 30 秒；逾時＝不合格
+        done_item "1.16" "註冊（Satellite）" PASS "$SM_WHY" "Current／Registered" ""
     else
-        done_item "1.16" "註冊（Satellite）" FAIL "Overall Status: ${SMO:-讀不到}" "Current／Registered" "bash '$SELF' --fix-item satellite"
+        done_item "1.16" "註冊（Satellite）" FAIL "$SM_WHY" "Current／Registered" "bash '$SELF' --fix-item satellite"
     fi
 elif [[ $OS_FAMILY == rhel ]]; then
     done_item "1.16" "註冊（Satellite）" INFO "無 subscription-manager（非 RHEL？）" "RHEL 才需要" ""
@@ -2264,7 +2287,7 @@ sc_os() {
     se=$(command -v getenforce >/dev/null && getenforce 2>/dev/null)
     if [[ $OS_FAMILY == rhel ]]; then
         lp=$(sct rpm -qa --last | head -1 | awk '{$1="";print}'); pk=$(sct rpm -qa | wc -l)
-        command -v subscription-manager >/dev/null && sub=$(LC_ALL=C timeout 15 subscription-manager status 2>/dev/null | awk -F: '/Overall Status|整體狀態/{sub(/^[ \t]+/,"",$2);print $2;exit}')
+        command -v subscription-manager >/dev/null && { sm_query; sub=${SM_ST:-Unknown}; }   # v1.6.21：沒註冊不問伺服器（原本會卡）
     else
         lp=$(grep -h ' upgrade ' /var/log/dpkg.log 2>/dev/null | tail -1 | cut -c1-19); pk=$(sct dpkg-query -W | wc -l)
     fi
@@ -2618,7 +2641,7 @@ run_fix() {   # $1 = yes 不問／auto 選單 A（不問＋EDR 直接裝＋沒�
     if [[ $1 != yes && -z $AUTO ]] && ! { : </dev/tty; } 2>/dev/null; then echo "沒有終端機可確認，要自動設定請加 -y"; return 2; fi
     local WD; WD=$(mktemp -d /tmp/golive_fix_XXXX) || return 2; chmod 700 "$WD"
     trap 'rm -rf "$WD"' RETURN
-    echo -e "\n${C_B}【1/3】第一次檢查（設定前）${C_0}"; run_selected "$all" >"$WD/first.out" 2>&1
+    echo -e "\n${C_B}【1/3】第一次檢查（設定前）${C_0}"; echo "      … 逐項檢查中，約 1～3 分鐘，跑完才會列結果"; run_selected "$all" >"$WD/first.out" 2>&1
     local first_dir=$OUT_DIR
     local i p cmd seen="" t_cmd=() t_id=() t_pr=() todo=() ids=() manual=() fcb_do=0
     for i in "${!R_ID[@]}"; do
@@ -2676,12 +2699,14 @@ run_fix() {   # $1 = yes 不問／auto 選單 A（不問＋EDR 直接裝＋沒�
     local rc nf=0 nskip=0 nok=0 last
     for i in "${!todo[@]}"; do
         echo -e "  ${C_C}▶${C_0} ${ids[$i]}"
-        rc=0; timeout 1800 bash -c "${todo[$i]}" </dev/null >"$WD/out" 2>&1 || rc=$?
+        local t0=$SECONDS; rc=0; timeout 1800 bash -c "${todo[$i]}" </dev/null >"$WD/out" 2>&1 || rc=$?
         last=$(grep -v '^[[:space:]]*$' "$WD/out" | tail -n 1)
         if (( rc == 3 )) && [[ $last == SKIP：* ]]; then   # v1.6.19：缺資料跳過（不算失敗），原因列到報告最上面
             echo -e "    ${C_Y}跳過：${last#SKIP：}${C_0}"; ((nskip++)); A_NOTES+=("${last#SKIP：}")
             { echo "[跳過] ${ids[$i]}"; echo "  # ${todo[$i]}"; echo "    ${last#SKIP：}"; } >> "$FIXLOG"; continue; fi
-        if (( rc == 0 )); then echo -e "    ${C_G}完成${C_0}"; ((nok++)); else echo -e "    ${C_R}失敗 rc=$rc${C_0}"; ((nf++)); fi
+        if (( rc == 0 )); then echo -e "    ${C_G}完成${C_0}"; ((nok++))
+        else echo -e "    ${C_R}失敗 rc=$rc${C_0}$( (( (rc == 124 || rc == 137) && SECONDS - t0 >= 1790 )) && echo "（超過 30 分鐘被中止）" )"; ((nf++))   # v1.6.21：原因印到畫面（最後 3 行，先去色碼與進度行）
+             [[ -s $WD/out ]] && sed -E 's/\x1b\[[0-9;?]*[ -\/]*[@-~]//g' "$WD/out" | grep -v -e '^[[:space:]]*$' -e '^      … ' | tail -n 3 | tr -d '\000-\010\013-\037\177' | sed 's/^/      /'; fi
         { echo "[$( ((rc==0)) && echo 完成 || echo "失敗 rc=$rc")] ${ids[$i]}"; echo "  # ${todo[$i]}"
           [[ -s $WD/out ]] && tail -n 20 "$WD/out" | sed 's/^/    /'; } >> "$FIXLOG"
     done
@@ -2791,11 +2816,6 @@ GOLIVE_ENV=${GOLIVE_ENV^^}
 #   -F／選單 A 經白名單呼叫；每項先自己備份要改的檔（/root/golive_backup_fix_<項>_<時間>），改完驗證，驗證失敗還原
 # ============================================================
 # ---- v1.6.19 共用小函式 ----
-sat_status() { subscription-manager status 2>&1 | awk -F: '/Overall Status/{gsub(/^ +| +$/,"",$2);print $2;exit}'; }
-sat_registered() {   # 1.16 檢查與自動註冊共用：Current／Registered 合格；SCA（Simple Content Access）的 Disabled 也算
-    local o s; o=$(subscription-manager status 2>&1); s=$(awk -F: '/Overall Status/{gsub(/^ +| +$/,"",$2);print $2;exit}' <<<"$o")
-    [[ $s == Current || $s == Registered ]] || { [[ $s == Disabled ]] && grep -qi 'Simple Content Access' <<<"$o"; }
-}
 ROOTPW_MARK=/root/.golive_rootpw   # v1.6.19（老賈 12-04）：golive 設過 root 密碼的紀錄；只記時間、shadow 第 3 欄（最後改密碼日）、machine-id、版號，不記密碼或雜湊
 root_shadow_f() { awk -F: -v n="$1" '$1=="root"{print $n; exit}' /etc/shadow 2>/dev/null; }   # 直接讀本機 /etc/shadow（不走 NSS／SSSD）
 root_pw_state() {   # 只讀。印一行「狀態 mark=0|1 原因」：set_by_golive／changed_since／unknown；mark=1＝紀錄檔存在（或曾存在但壞掉）→ 選單 A 當已回收
@@ -3062,10 +3082,13 @@ fix_item() {
             || { echo "SKIP：SNMP 沒設：golive_site.conf 要 root 擁有、不是連結、權限 600（現在 ${pm:-?}；chmod 600 $SITE_CONF 後重按 A）"; return 3; }
         if [[ ! -f $SNMP_CONF ]]; then
             local sp="net-snmp net-snmp-utils"; [[ $OS_FAMILY == deb ]] && sp="snmpd snmp"
-            echo "沒裝 SNMP，安裝 $sp"
+            echo "沒裝 SNMP，安裝 $sp"; wait_msg "安裝 $sp（最多 $((PKG_TIMEOUT/60)) 分鐘）"
+            local po pr=0
             # shellcheck disable=SC2086
-            $PKG_INSTALL $sp 2>&1 | tail -n 3 || true
-            [[ -f $SNMP_CONF ]] || { echo "裝不起來（repo 沒設好？Satellite 註冊了嗎？），SNMP 沒設"; return 1; }
+            po=$($PKG_RUN $sp 2>&1) || pr=$?
+            tail -n 3 <<<"$po"
+            (( pr == 124 || pr == 137 )) && { echo "裝 $sp 逾時（$((PKG_TIMEOUT/60)) 分鐘）：連不到套件來源（Satellite 註冊了嗎？），SNMP 沒設"; return 1; }
+            [[ -f $SNMP_CONF ]] || { echo "裝不起來（rc=$pr；repo 沒設好？Satellite 註冊了嗎？），SNMP 沒設"; return 1; }
         fi
         [[ -L $SNMP_CONF ]] && { echo "$SNMP_CONF 是連結，不自動改"; return 2; }
         bk=$(fix_bk snmp "$SNMP_CONF") || return 1; echo "已備份到 $bk"
@@ -3080,7 +3103,9 @@ fix_item() {
         echo "$SNMP_SVC 起不來，還原設定"; cp -a "$bk$SNMP_CONF" "$SNMP_CONF"; systemctl try-restart "$SNMP_SVC"; return 1 ;;
     satellite)   # 1.16（v1.6.19）：/opt 的 register_satellite*.tgz 解開跑 register_satellite.sh；腳本內含 token → 輸出只寫 root 600 的 log，成功就刪，不進報告
         [[ $OS_FAMILY == rhel ]] && command -v subscription-manager >/dev/null || { echo "不是 RHEL 或沒有 subscription-manager，不用註冊"; return 0; }
-        sat_registered && { echo "已註冊（$(sat_status)），不重跑"; return 0; }
+        sm_query && { echo "已註冊（$SM_WHY），不重跑"; return 0; }
+        [[ $SM_CODE == timeout || $SM_CODE == err ]] && { echo "$SM_WHY；已有註冊憑證，不重跑註冊（請確認網路／DNS 能連到 Satellite）"; return 1; }
+        [[ -n ${GL_SAT_TIMEDOUT:-} ]] && { echo "SKIP：Satellite 註冊在選單前面已跑滿 25 分鐘逾時，這次不重跑（紀錄 /var/log/golive_satellite_*.log）"; return 3; }
         local sd=/opt/register_satellite sx=/opt/register_satellite/register_satellite.sh tg lg r
         if [[ ! -e $sx ]]; then
             tg=$(ls -1t /opt/register_satellite*.tgz /opt/register_satellite*.tar.gz 2>/dev/null | head -n 1)
@@ -3097,10 +3122,11 @@ fix_item() {
         [[ ! -L $sd && $(stat -c %U "$sd" 2>/dev/null) == root ]] && fcb_trusted "$sx" && ! stat -c %A "$sd" | cut -c6,9 | grep -q w \
             || { echo "SKIP：Satellite 沒註冊：$sx 或資料夾不是 root 專用，不執行"; return 3; }
         lg="/var/log/golive_satellite_$(date +%Y%m%d_%H%M%S).log"
+        wait_msg "跑 Satellite 註冊（register_satellite.sh，最多 25 分鐘）"
         ( umask 077; cd "$sd" && timeout 1500 bash "$sx" </dev/null >"$lg" 2>&1 ); r=$?
-        if sat_registered; then rm -f "$lg"; echo "Satellite 註冊完成（subscription-manager status：$(sat_status)）"; return 0; fi
+        if sm_query; then rm -f "$lg"; echo "Satellite 註冊完成（$SM_WHY）"; return 0; fi
         chmod 600 "$lg" 2>/dev/null
-        echo "register_satellite.sh 跑完（rc=$r）但還沒註冊（$(sat_status)）；執行紀錄 $lg（內含 token，root 600，只在本機看、看完刪掉）"; return 1 ;;
+        echo "register_satellite.sh 跑完（rc=$r）但還沒註冊（$SM_WHY）；執行紀錄 $lg（內含 token，root 600，只在本機看、看完刪掉）"; return 1 ;;
     ssh)   # 3.1（v1.6.19）：去掉弱演算法；sshd -t 過才重啟、起不來還原（已連著的 SSH 不會斷：sshd 重啟不殺既有連線）
         command -v sshd >/dev/null || { echo "沒有 sshd，不用改"; return 0; }
         local cfg=/etc/ssh/sshd_config sc=/etc/sysconfig/sshd svc=sshd pol np t k lst o newblk sc_new=0
