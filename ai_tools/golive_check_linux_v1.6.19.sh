@@ -1,7 +1,25 @@
 #!/bin/bash
 # ============================================================
-# 伺服器上線前檢查 v1.6.18（測試版）
-#   （經 Antigravity 檢核 11 點：DNS 必敗 bug、xinetd 整個停、容器網路、sudoers 續行／別名、群組還原、snmp 大小寫、postfix 誤啟動等照改）
+# 伺服器上線前檢查 v1.6.19（測試版）
+#   v1.6.19 2026-12-04：目標「除了 IP，選單 A 全部搞定」（使用者 12-04 定）——-F／選單 A 再多自動設定（各自先備份、驗證失敗還原）：
+#                      1.10 SNMP：沒裝就裝、註解 public、寫入 golive_site.conf 的 community（值不進任何報告／log）、啟動 snmpd（--fix-item snmp）
+#                      1.16 Satellite：/opt/register_satellite*.tgz 解開跑 register_satellite.sh，輸出只寫 root 600 的 log（內含 token，不進報告）；找不到 tgz＝跳過寫報告
+#                      3.1 SSH 弱加密：去掉弱演算法明列在 sshd_config 最前面；RHEL 8 的系統加密政策（CRYPTO_POLICY 從指令列帶 -o，比設定檔優先）
+#                          → /etc/sysconfig/sshd 設 CRYPTO_POLICY= 才生效；sshd -t 過才重啟，起不來還原。檢查也改看「服務實際會用的」（含 RHEL 8 政策），舊版 RHEL 8 可能漏報 CBC
+#                      root 密碼（只在選單 A）：golive_site.conf 的 ROOT_PW_PROD／ROOT_PW_UAT（明碼，使用者選的），chpasswd 走 stdin、不印值；
+#                          正式／測試判斷不出來、沒填、conf 不是 600／400 → 跳過並寫報告；已經是同一個密碼就不改
+#                      1.6 AP 帳號 sudo：只有正式機 FAIL；測試機有 sudo＝INFO 並列出帳號；判斷不出來＝WARN；非 root 的 UID 0 兩邊都 FAIL（只檢查不拿掉）
+#                      2.8 FCB 逐項自動修第一批（只動低風險、可驗證、可還原的）：passwd／shadow／group／gshadow（含 - 備份檔）擁有者與權限、
+#                          GRUB 設定檔權限（BIOS）、停用 cramfs／squashfs／udf／usb-storage／dccp／sctp／rds／tipc 模組、ASLR、ICMP／來源路由／log_martians／SYN cookies／IPv6 RA 等網路參數
+#                          （rp_filter 只在單一網卡時；IP 轉送不動）；流程＝先重跑 FCB → 對不合格項逐項修＋驗證 → 再重跑 FCB → 最終報告
+#                      1.3 DNS：/etc/resolv.conf 有 chattr +i 也能改（改完加回）；範本 dns=none＋舊手寫 resolv.conf 的情況照樣寫對
+#                      -F 自動設定順序：/etc/hosts、DNS → Satellite → 其他（裝套件要先有 DNS 與 repo）；缺資料＝「跳過」不算失敗，原因列報告最上面
+#                      環境變數 GL_A_RESULT＝選單 A 給的暫存檔：寫報告資料夾、tar.gz、SHA256SUMS 路徑（選單重開機前印出來）
+#                      root 密碼紀錄（老賈 12-04）：設好 root 密碼後留 /root/.golive_rootpw（root 600；只記設定時間、shadow 第 3 欄、版號，不記密碼／雜湊）；
+#                      --root-pw-state（只讀）與 --sitecheck-json 的 root_pw_state 回 set_by_golive／changed_since／unknown（WEBITv3：unknown 一律當已交 PAM）；
+#                      選單 A 遇 changed_since 或紀錄檔壞掉 → 不做任何自動設定（含主機名、臨時帳號、防毒、EDR），只檢查出報告、不重開；沒有紀錄檔＝新機，照做
+#                      修 v1.6.18 bug：--fix-item 只把第 2 個參數傳進去，「sysacct PROD」永遠收不到 PROD（1.17 自動拿掉其實沒做過）
+#   （v1.6.18 經 Antigravity 檢核 11 點：DNS 必敗 bug、xinetd 整個停、容器網路、sudoers 續行／別名、群組還原、snmp 大小寫、postfix 誤啟動等照改）
 #   v1.6.18 2026-12-03：設定＋檢查（使用者：「我的本意是 設定＋檢查」）——-F／選單 A 多自動設定 6 項（--fix-item，各自先備份、驗證失敗還原）：
 #                      1.3 DNS（只寫 search＋本機房 nameserver，不動 IP；resolv.conf 是連結就不改）、1.8 停用主機防火牆＋SELinux disabled（setenforce 0，RHEL 9+ grubby selinux=0）、
 #                      1.17 正式機系統帳號拿掉 sudo（正式／測試判斷不出來、或你正用它 sudo 時不做；visudo 沒過還原）、1.21 relayhost、3.4 註解 SNMP public、3.5 關 telnet 服務
@@ -77,7 +95,7 @@
 # ============================================================
 
 # 不用 set -o pipefail：本腳本大量 `cmd | grep -q`，pipefail 會因 SIGPIPE 間歇誤判（v1.2 拿掉）
-GL_VER="1.6.18"                     # 版號（標題、報告都用這個）
+GL_VER="1.6.19"                     # 版號（標題、報告都用這個）
 umask 077
 if [[ $EUID -ne 0 ]]; then echo "請用 root 執行"; exit 1; fi
 
@@ -94,8 +112,8 @@ EXPECT_DNS=""                         # 1.3  強制指定 DNS；空白＝依 gol
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SITE_CONF="$SCRIPT_DIR/golive_site.conf"   # 固定同目錄，不接受環境變數覆寫（裁判 2026-12-02）
 # v1.6.8：只跑主機概況（-s／--sitecheck-json）時設定檔可以沒有（只少了機房／網段區分）；有的話照樣驗權限
-SC_MODE=""; for _a in "$@"; do case $_a in -s|--sitecheck) SC_MODE=html;; --sitecheck-json) SC_MODE=json;; --install-cmdlog) SC_MODE=cmdlog;; --install-arcsight) SC_MODE=arcsight;; --install-edr) SC_MODE=edr;; esac; done
-if [[ $SC_MODE == json ]]; then exec 3>&1 1>&2; fi   # JSON 模式：fd3＝JSON，其他輸出全部走 stderr，避免污染 stdout
+SC_MODE=""; for _a in "$@"; do case $_a in -s|--sitecheck) SC_MODE=html;; --sitecheck-json) SC_MODE=json;; --root-pw-state) SC_MODE=rootpw;; --install-cmdlog) SC_MODE=cmdlog;; --install-arcsight) SC_MODE=arcsight;; --install-edr) SC_MODE=edr;; esac; done
+if [[ $SC_MODE == json || $SC_MODE == rootpw ]]; then exec 3>&1 1>&2; fi   # JSON 模式：fd3＝JSON，其他輸出全部走 stderr，避免污染 stdout
 if [[ ! -f $SITE_CONF && -n $SC_MODE ]]; then
     echo "（沒有 golive_site.conf：主機概況照跑，機房／網段區分顯示未知）"; SITE_MAP=(); SITE_DNS_SETS=(); NO_CONF=1
 elif [[ ! -f $SITE_CONF ]]; then
@@ -342,6 +360,8 @@ rpt_cmd()     {   # 每個參數＝一個指令：先印指令一行、再印輸
     for c in "$@"; do
         out=$( ( eval "$c" ) 2>&1 )
         show=${c//conf_lines /"grep -hEv '^\s*(#|\$)' "}   # 報告上顯示真的指令，人可以直接複製去跑
+        local _s; for _s in "${ROOT_PW_PROD:-}" "${ROOT_PW_UAT:-}" "${TEMP_ACCT_DEFAULT_PASS:-}"; do   # v1.6.19：conf 裡的密碼萬一出現在輸出也遮掉
+            [[ ${#_s} -ge 4 && $_s != *"<填入>"* ]] && { out=${out//"$_s"/****}; show=${show//"$_s"/****}; }; done
         { echo "${show//"$SNMP_COMMUNITY"/$SNMP_MASK}"; [[ -n $out ]] && echo "${out//"$SNMP_COMMUNITY"/$SNMP_MASK}"; } >> "$RPT"
     done
 }
@@ -352,6 +372,20 @@ pkg_ok() {
     if [[ $OS_FAMILY == deb ]]; then dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'install ok installed'
     else rpm -q "$1" >/dev/null 2>&1; fi
 }
+SSH_WEAK_RE='3des|arcfour|rc4|blowfish|cast128|-cbc|hmac-md5|diffie-hellman-group1-|group-exchange-sha1'   # 3.1 檢查與自動設定共用
+ssh_weak_of() { grep -E '^(ciphers|macs|kexalgorithms) ' <<<"$1" | cut -d' ' -f2 | tr ',' '\n' | grep -Ei "$SSH_WEAK_RE" | sort -u | xargs; }
+ssh_policy_args() {   # RHEL 8：sshd.service 的 ExecStart 帶 $CRYPTO_POLICY → 印出那串 -o 參數（/etc/sysconfig/sshd 設了 CRYPTO_POLICY= 就是空）；RHEL 9+／Debian 印空
+    systemctl cat sshd 2>/dev/null | grep -q '^ExecStart=.*\$CRYPTO_POLICY' || return 0
+    local v="" f l q="'" d='"'
+    for f in /etc/crypto-policies/back-ends/opensshserver.config /etc/sysconfig/sshd; do   # 跟 systemd EnvironmentFile 同順序，後面的蓋前面
+        [[ -f $f ]] || continue
+        l=$(grep -E '^[[:space:]]*CRYPTO_POLICY=' "$f" | tail -n 1); [[ -n $l ]] || continue   # 沒有生效的那一行＝不蓋掉前面讀到的
+        l=${l#*CRYPTO_POLICY=}; l=${l%"${l##*[![:space:]]}"}; l=${l#["$q$d"]}; l=${l%["$q$d"]}; v=$l
+    done
+    [[ $v =~ ^[-A-Za-z0-9@.,=_+\ ]*$ ]] || v=""   # 只收 -o 選項會用到的字元
+    printf '%s' "$v"
+}
+snmp_has_comm() { conf_lines "$SNMP_CONF" | C="$SNMP_COMMUNITY" awk '$1=="rocommunity" && $2==ENVIRON["C"]{f=1} END{exit !f}'; }   # 值走環境變數，不出現在 ps
 listening()   { ss -Htln 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]$1\$"; }
 conf_lines()  { grep -hEv '^\s*(#|$)' "$@" 2>/dev/null; }   # -h：多檔時不帶檔名前綴（否則 $1 會變成「檔名:pool」）
 edr_site_code() {   # SITE_NAME → 安裝檔機房代碼（EDR_SITE_CODE；沒對應＝空，安裝檔會自己問）
@@ -902,8 +936,11 @@ for u in $AP_ACCOUNTS; do
         conf_lines /etc/sudoers /etc/sudoers.d/* | grep -Eq "^\s*$u\s+\S+\s*=\s*\((ALL|root)" && PRIV+="$u(sudoers) "
     fi
 done
-if [[ -n $UID0 ]]; then done_item "1.6" "AP 帳號禁用 root 權限" FAIL "UID0: $UID0" "只有 root 為 UID0" "# 人工處理 $UID0"
-elif [[ -n $PRIV ]]; then done_item "1.6" "AP 帳號禁用 root 權限" FAIL "$PRIV" "AP 無 sudo" "# gpasswd -d <帳號> wheel|sudo；檢查 sudoers.d"
+# v1.6.19（使用者 12-04）：AP 帳號有 sudo 只有正式機不合格；測試機 INFO 並列出帳號；判斷不出正式／測試 WARN。非 root 的 UID 0 兩邊都 FAIL（只檢查，不自動拿掉）
+if [[ -n $UID0 ]]; then done_item "1.6" "AP 帳號禁用 root 權限" FAIL "UID0: $UID0${PRIV:+；另有 sudo：$PRIV}" "只有 root 為 UID0" "# 人工處理 $UID0（UID 0 等於 root，正式／測試都不行）"
+elif [[ -n $PRIV && $GOLIVE_ENV == UAT ]]; then done_item "1.6" "AP 帳號 sudo（測試機可以）" INFO "測試機 AP 帳號有 sudo：$PRIV" "測試機可有 sudo；正式機不行" ""
+elif [[ -n $PRIV && -n ${GL_ENV_GUESSED:-} ]]; then done_item "1.6" "AP 帳號 sudo（正式／測試判斷不出來）" WARN "$PRIV" "正式機 AP 無 sudo；測試機可以" "# golive_site.conf 補 GOLIVE_ENV 或 SITE_MAP 第三欄後重跑；正式機要人工拿掉（gpasswd -d <帳號> wheel|sudo；檢查 sudoers.d）"
+elif [[ -n $PRIV ]]; then done_item "1.6" "AP 帳號禁用 root 權限（正式機）" FAIL "$PRIV" "AP 無 sudo" "# 人工：gpasswd -d <帳號> wheel|sudo；檢查 sudoers.d（本工具不自動拿掉）"
 else done_item "1.6" "AP 帳號禁用 root 權限" PASS "檢查: ${AP_ACCOUNTS:-無 AP 帳號}" "AP 無 sudo" ""; fi
 
 na_item "1.7" "開啟遠端桌面" "Windows 項目"
@@ -938,15 +975,19 @@ fi
 
 na_item "1.9" "加入網域" "Windows 項目"
 
-rpt_item "1.10" "SNMP（新增 community）"; rpt_cmd "systemctl is-active $SNMP_SVC" "conf_lines $SNMP_CONF | grep -Ei 'community|com2sec'"
+# v1.6.19：報告裡 community 一律遮成前 2 碼（public 照列，3.4 要看得到）——不只遮 golive_site.conf 那個值，範本原有的其他 community 也遮
+SNMP_SHOW_AWK='{ if (tolower($1) ~ /^(ro|rw)community6?$/ && tolower($2)!="public") $2=substr($2,1,2)"****"; else if (tolower($1) ~ /^com2sec6?$/ && tolower($NF)!="public") $NF=substr($NF,1,2)"****"; print }'
+rpt_item "1.10" "SNMP（新增 community）"; rpt_cmd "systemctl is-active $SNMP_SVC" "conf_lines $SNMP_CONF | grep -Ei 'community|com2sec' | awk '$SNMP_SHOW_AWK'"
+# v1.6.19：三種不合格都交 --fix-item snmp（沒裝就裝、寫 community、啟動）；community 值只從 golive_site.conf 讀，報告只顯示前 2 碼
+SNMP_HAS=0; [[ -f $SNMP_CONF ]] && snmp_has_comm && SNMP_HAS=1
 if [[ ! -f $SNMP_CONF ]]; then
-    done_item "1.10" "SNMP community" FAIL "未安裝" "snmpd 執行中+$SNMP_MASK" "$PKG_INSTALL $( [[ $OS_FAMILY == deb ]] && echo snmpd || echo net-snmp )"
+    done_item "1.10" "SNMP community" FAIL "未安裝" "snmpd 執行中+$SNMP_MASK" "bash '$SELF' --fix-item snmp"
 elif ! svc_active "$SNMP_SVC"; then
-    done_item "1.10" "SNMP community" FAIL "未執行" "執行中" "systemctl enable --now $SNMP_SVC"
-elif conf_lines "$SNMP_CONF" | awk -v c="$SNMP_COMMUNITY" '$1=="rocommunity" && $2==c{f=1} END{exit !f}'; then
+    done_item "1.10" "SNMP community" FAIL "未執行$( (( SNMP_HAS )) || echo "、缺 rocommunity $SNMP_MASK" )" "執行中+$SNMP_MASK" "bash '$SELF' --fix-item snmp"
+elif (( SNMP_HAS )); then
     done_item "1.10" "SNMP community" PASS "執行中, rocommunity $SNMP_MASK" "$SNMP_MASK" ""
 else
-    done_item "1.10" "SNMP community" FAIL "缺 rocommunity $SNMP_MASK" "$SNMP_MASK" "# 照 SOP STEP 11 在 $SNMP_CONF 加 rocommunity <community>（值見 golive_site.conf）後重啟 $SNMP_SVC"
+    done_item "1.10" "SNMP community" FAIL "缺 rocommunity $SNMP_MASK" "$SNMP_MASK" "bash '$SELF' --fix-item snmp"
 fi
 
 rpt_item "1.11" "Telnet／FTP Client 安裝"; rpt_cmd "command -v telnet ftp"
@@ -998,12 +1039,12 @@ fi
 rpt_item "1.16" "註冊（有版權）"
 # Satellite 註冊是一次性動作（register_satellite.sh 內沒有 cron，2026-12-02 測試機實查），只看目前註冊狀態
 if [[ $OS_FAMILY == rhel ]] && command -v subscription-manager >/dev/null; then
-    rpt_cmd "subscription-manager status" "ls -l /opt/register_satellite/register_satellite.sh"
+    rpt_cmd "subscription-manager status" "ls -l /opt/register_satellite/register_satellite.sh /opt/register_satellite*.tgz /opt/register_satellite*.tar.gz"
     SMS=$(subscription-manager status 2>&1); SMO=$(awk -F: '/Overall Status/{gsub(/^ +| +$/,"",$2);print $2;exit}' <<<"$SMS")
     if [[ $SMO == Current || $SMO == Registered ]] || { [[ $SMO == Disabled ]] && grep -qi 'Simple Content Access' <<<"$SMS"; }; then
         done_item "1.16" "註冊（Satellite）" PASS "Overall Status: $SMO" "Current／Registered" ""
     else
-        done_item "1.16" "註冊（Satellite）" FAIL "Overall Status: ${SMO:-讀不到}" "Current／Registered" "# 執行 /opt/register_satellite/register_satellite.sh（腳本內容先確認，本工具不自動跑）"
+        done_item "1.16" "註冊（Satellite）" FAIL "Overall Status: ${SMO:-讀不到}" "Current／Registered" "bash '$SELF' --fix-item satellite"
     fi
 elif [[ $OS_FAMILY == rhel ]]; then
     done_item "1.16" "註冊（Satellite）" INFO "無 subscription-manager（非 RHEL？）" "RHEL 才需要" ""
@@ -1298,15 +1339,18 @@ rpt_item "2.8" "FCB 最新報告 Non-Compliant（補充）"
 chk_3() {
 cat_header "3 弱點修補"
 
-rpt_item "3.1" "OpenSSH 停用弱加密"; rpt_cmd "sshd -T | grep -E '^(ciphers|macs|kexalgorithms) '"
+# v1.6.19：看「服務實際會用的」——RHEL 8 的 sshd.service 用 $CRYPTO_POLICY 從指令列帶 -oCiphers=…（比 sshd_config 優先），只跑 sshd -T 會漏報
+SSHPOL=$(ssh_policy_args)
+rpt_item "3.1" "OpenSSH 停用弱加密"; rpt_cmd "sshd -T $SSHPOL | grep -E '^(ciphers|macs|kexalgorithms) '"
+[[ -n $SSHPOL ]] && echo "（RHEL 8 系統加密政策：sshd.service 從指令列帶入 $SSHPOL）" >> "$RPT"
 if command -v sshd >/dev/null; then
-    SSHT=$(sshd -T 2>&1); SSHRC=$?
-    WEAK=$(grep -E '^(ciphers|macs|kexalgorithms) ' <<<"$SSHT" | cut -d' ' -f2 | tr ',' '\n' \
-        | grep -Ei '3des|arcfour|rc4|blowfish|cast128|-cbc|hmac-md5|diffie-hellman-group1-|group-exchange-sha1' | sort -u | xargs)
+    # shellcheck disable=SC2086
+    SSHT=$(sshd -T $SSHPOL 2>&1); SSHRC=$?
+    WEAK=$(ssh_weak_of "$SSHT")
     if [[ $SSHRC -ne 0 ]] || ! grep -q '^ciphers ' <<<"$SSHT"; then
         done_item "3.1" "OpenSSH 弱加密停用" WARN "sshd -T 失敗，無法判定：$(head -1 <<<"$SSHT")" "sshd -T 正常" "sshd -t  # 先修 sshd_config 語法"
     elif [[ -z $WEAK ]]; then done_item "3.1" "OpenSSH 弱加密停用" PASS "無弱演算法" "無 DES/RC4/CBC/MD5" ""
-    else done_item "3.1" "OpenSSH 弱加密停用" FAIL "$WEAK" "無 DES/RC4/CBC/MD5" "# sshd_config 明列 Ciphers/MACs/KexAlgorithms 去掉上列，sshd -t 後 reload"; fi
+    else done_item "3.1" "OpenSSH 弱加密停用" FAIL "$WEAK${SSHPOL:+（來自 RHEL 8 系統加密政策）}" "無 DES/RC4/CBC/MD5" "bash '$SELF' --fix-item ssh"; fi
 else done_item "3.1" "OpenSSH 弱加密停用" NA "未裝 sshd" "-" ""; fi
 
 rpt_item "3.2" "FTP（DH 2048 位元以上）"; rpt_cmd "systemctl is-active vsftpd proftpd" "ss -tln | grep -E ':21\b'"
@@ -1339,7 +1383,7 @@ elif [[ -n $OLD ]]; then done_item "3.3" "TLS1.0/1.1 停用" FAIL "$OLD" "TLS1.2
 elif [[ -n $CP && $CP != LEGACY ]]; then done_item "3.3" "TLS1.0/1.1 停用" WARN "port $TESTED 本機測不到舊版，但本機 crypto-policy=$CP 可能擋住測試端，以弱掃為準" "TLS1.2+" ""
 else done_item "3.3" "TLS1.0/1.1 停用" PASS "port $TESTED 無舊版" "TLS1.2+" ""; fi
 
-rpt_item "3.4" "#Public（SNMP 停用 public）"; rpt_cmd "conf_lines $SNMP_CONF | grep -Ei 'public|notConfigUser'"
+rpt_item "3.4" "#Public（SNMP 停用 public）"; rpt_cmd "conf_lines $SNMP_CONF | grep -Ei 'public|notConfigUser' | awk '$SNMP_SHOW_AWK'"
 if grep -Eqi "$SNMP_PUB_RE" "$SNMP_CONF" 2>/dev/null; then
     done_item "3.4" "SNMP public 停用" FAIL "仍有 public/notConfigUser" "無" "bash '$SELF' --fix-item snmp-public"
 else done_item "3.4" "SNMP public 停用" PASS "無 public" "無" ""; fi
@@ -2362,6 +2406,8 @@ sc_collect() {   # 印出完整 JSON（一行）
     out+=",\"host\":{\"hostname\":$(js "$(hostname -s)"),\"fqdn\":$(jsn "$(timeout 5 hostname -f 2>/dev/null)"),\"machine_id\":$(jsn "$(cat /etc/machine-id 2>/dev/null)")"
     out+=",\"primary_ip\":$(jsn "$pip"),\"ips\":$(js "$(ip -4 -o addr 2>/dev/null | awk '$2!="lo"{split($4,a,"/");printf "%s ",a[1]}' | sed 's/ $//')")"
     out+=",\"site\":$(jsn "$SITE_NAME"),\"cidr\":$(jsn "$SITE_CIDR"),\"zone\":$(jsn "$SITE_ZONE"),\"env\":$(jsn "$GOLIVE_ENV")}"
+    local rps; rps=$(root_pw_state)   # v1.6.19：root 密碼是不是還是 golive 設的（WEBITv3 判斷是否已交 PAM；unknown 一律當已回收）
+    out+=",\"root_pw_state\":$(js "${rps%% *}"),\"root_pw_state_reason\":$(js "${rps#* * }")"
     out+=",\"sections\":{"
     for sec in hw os disk net cron sw svc acct; do
         [[ $SC_MODE != json ]] && printf "  ${C_D}主機概況：收集 %s ...${C_0}\r" "$sec" >&2
@@ -2502,7 +2548,59 @@ run_sitecheck() {   # -s／選單 S：只跑主機概況 → HTML＋JSON 兩份�
 #   只自動做 AUTO_ALLOW 裡的項次；其他（防火牆、SELinux、帳號、密碼、金鑰、sudo…）一律列為人工
 #   建議字串是 # 開頭或含「人工」的也不做。每項 timeout 30 分、stdin 關閉，不會卡在互動提示
 # ============================================================
-AUTO_ALLOW=" 1.3 1.8 1.10 1.11 1.15 1.17 1.20 1.21 2.2 2.6 2.7 2.8 3.4 3.5 5.4 "   # v1.6.18 加 1.3 1.8 1.17 1.21 3.4 3.5
+AUTO_ALLOW=" 1.3 1.8 1.10 1.11 1.15 1.16 1.17 1.20 1.21 2.2 2.6 2.7 2.8 3.1 3.4 3.5 5.4 "   # v1.6.18 加 1.3 1.8 1.17 1.21 3.4 3.5；v1.6.19 加 1.16 3.1
+fix_prio() { case $1 in hosts|1.3) echo 0;; 1.16) echo 1;; *) echo 5;; esac; }   # v1.6.19：/etc/hosts、DNS → Satellite → 其他（裝套件要先有 DNS 與 repo）
+fcb_latest() {   # 本機可信、最新的 FCB 報告（規則同 2.8：root 擁有、別人不可寫、檔名有本機短名或 IP）
+    local f bn m best=0 out="" hs=${HOST%%.*} ips=" $(hostname -I 2>/dev/null) " ip fl
+    shopt -s nullglob; fl=( $FCB_REPORT_GLOB ); shopt -u nullglob
+    for f in "${fl[@]}"; do
+        bn=${f##*/}; m=0; [[ ${bn,,} == *"${hs,,}"* ]] && m=1
+        for ip in $ips; do [[ $bn == *"_${ip}."* || $bn == *"_${ip}_"* ]] && m=1; done
+        (( m )) && fcb_trusted "$f" || continue
+        (( $(stat -c %Y "$f") > best )) && { best=$(stat -c %Y "$f"); out=$f; }
+    done
+    [[ -n $out ]] && printf '%s\n' "$out"
+}
+fcb_stage() {   # v1.6.19 2.8：重跑 FCB（反映前面的設定）→ 不合格項對照自動修表逐項修 → 再重跑 FCB。回傳 0＝沒有失敗
+    local o=$1/fcb.out rc f l id st nm a acts=() pre=() hit="" nofix="" bad=0
+    if [[ ! -f /opt/fcb/fcbrhel.sh ]]; then   # 缺資料＝跳過（不算失敗），原因列報告最上面
+        echo -e "    ${C_Y}跳過：沒有 /opt/fcb/fcbrhel.sh（新機範本應該有 fcb.tgz，照 SOP 2.7 解開後重按 A）${C_0}"
+        A_NOTES+=("FCB 沒自動修：沒有 /opt/fcb/fcbrhel.sh（照 SOP 2.7 解開 fcb.tgz 後重按 A）"); echo "[跳過] 2.8 FCB：沒有 /opt/fcb/fcbrhel.sh" >> "$FIXLOG"; return 3; fi
+    echo -e "  ${C_C}▶${C_0} 2.8 FCB：先重跑一次（讓報告反映上面的設定）"
+    rc=0; timeout 1800 bash -c "$FCB_RERUN" </dev/null >"$o" 2>&1 || rc=$?
+    echo "[$( ((rc==0)) && echo 完成 || echo "失敗 rc=$rc")] 2.8 重跑 FCB（第 1 次）" >> "$FIXLOG"
+    (( rc == 0 )) || { echo -e "    ${C_R}重跑 FCB 失敗 rc=$rc（/opt/fcb/fcbrhel.sh 不在或不是 root 專用？）${C_0}"; tail -n 5 "$o" | sed 's/^/    /' >> "$FIXLOG"; return 1; }
+    f=$(fcb_latest) || { echo -e "    ${C_R}重跑後找不到本機 FCB 報告${C_0}"; echo "  重跑後找不到本機可信的 FCB 報告（$FCB_REPORT_GLOB）" >> "$FIXLOG"; return 1; }
+    while IFS= read -r l || [[ -n $l ]]; do
+        l=${l%$'\r'}; [[ $l == *";"* ]] || continue
+        IFS=';' read -r id st _ nm _ <<<"$l"; id=${id//[[:space:]]/}; st=${st//[[:space:]]/}
+        nm=${nm#"${nm%%[![:space:]]*}"}; nm=${nm%"${nm##*[![:space:]]}"}
+        [[ $st == Non-Compliant && $id =~ ^(TWGCB|FCB)-[0-9A-Za-z-]+$ ]] || continue
+        local got=0
+        for a in "${!FCB_AUTO_ID[@]}"; do [[ ${FCB_AUTO_ID[$a]} == "$id" ]] && { pre+=("${FCB_AUTO_CMD[$a]}"); got=1; }; done
+        if a=$(fcbx_acts "$id" "$nm"); then for a in $a; do [[ " ${acts[*]} " == *" $a "* ]] || acts+=("$a"); done; got=1; fi
+        if (( got )); then hit+="$id "; else nofix+="$id "; fi
+    done < "$f"
+    echo "  FCB 報告 $f：可自動修 $(wc -w <<<"$hit") 項${hit:+（${hit% }）}；不在自動修清單 $(wc -w <<<"$nofix") 項（照 HTML 第 6 頁人工改）" >> "$FIXLOG"
+    [[ -n $hit ]] || { echo "    FCB 沒有可自動修的不合格項"; return 0; }
+    echo -e "  ${C_C}▶${C_0} 2.8 FCB 逐項自動修：${hit% }"
+    for a in "${pre[@]}"; do
+        rc=0; timeout 1800 bash -c "$a" </dev/null >"$o" 2>&1 || rc=$?
+        { echo "[$( ((rc==0)) && echo 完成 || echo "失敗 rc=$rc")] FCB 已知修法"; echo "  # $a"; tail -n 5 "$o" | sed 's/^/    /'; } >> "$FIXLOG"
+        (( rc == 0 )) || bad=1
+    done
+    if (( ${#acts[@]} )); then
+        rc=0; timeout 1800 bash "$SELF" --fix-item fcb "${acts[@]}" </dev/null >"$o" 2>&1 || rc=$?
+        { echo "[$( ((rc==0)) && echo 完成 || echo "有失敗 rc=$rc")] FCB 逐項（權限／模組／網路參數）"; sed 's/^/    /' "$o" | tail -n 60; } >> "$FIXLOG"
+        (( rc == 0 )) || bad=1
+    fi
+    echo -e "  ${C_C}▶${C_0} 2.8 FCB：修完再重跑一次"
+    rc=0; timeout 1800 bash -c "$FCB_RERUN" </dev/null >"$o" 2>&1 || rc=$?
+    echo "[$( ((rc==0)) && echo 完成 || echo "失敗 rc=$rc")] 2.8 重跑 FCB（修完）" >> "$FIXLOG"
+    (( rc == 0 )) || bad=1
+    if (( bad )); then echo -e "    ${C_R}FCB 有項目沒修成（見報告自動設定紀錄）${C_0}"; else echo -e "    ${C_G}完成${C_0}"; fi
+    return $bad
+}
 run_fix() {   # $1 = yes 不問／auto 選單 A（不問＋EDR 直接裝＋沒做到的列報告最上面）；回傳＝自動設定失敗的項數
     local all; all=$(seq -s' ' 1 ${#MENU_KEYS[@]})
     local AUTO=""; [[ $1 == auto ]] && AUTO=1
@@ -2511,50 +2609,85 @@ run_fix() {   # $1 = yes 不問／auto 選單 A（不問＋EDR 直接裝＋沒�
     trap 'rm -rf "$WD"' RETURN
     echo -e "\n${C_B}【1/3】第一次檢查（設定前）${C_0}"; run_selected "$all" >"$WD/first.out" 2>&1
     local first_dir=$OUT_DIR
-    local i cmd seen="" todo=() ids=() manual=()
+    local i p cmd seen="" t_cmd=() t_id=() t_pr=() todo=() ids=() manual=() fcb_do=0
     for i in "${!R_ID[@]}"; do
         [[ ${R_ST[$i]} == FAIL || ${R_ST[$i]} == WARN ]] || continue
         cmd=${R_FIX[$i]}
+        if [[ ${R_ID[$i]} == 2.8 && $OS_FAMILY == rhel ]]; then   # v1.6.19：2.8 交給 FCB 階段（重跑→逐項修→再重跑）；可疑報告、時間在未來這類仍人工
+            if [[ $cmd =~ ^[[:space:]]*# && $cmd != *每項怎麼改見* ]]; then manual+=("${R_ID[$i]} ${R_DESC[$i]}：${R_VAL[$i]}"); else fcb_do=1; fi
+            continue
+        fi
         if [[ -z $cmd || $cmd =~ ^[[:space:]]*# || $cmd == *人工* || $AUTO_ALLOW != *" ${R_ID[$i]} "* ]]; then
             manual+=("${R_ID[$i]} ${R_DESC[$i]}：${R_VAL[$i]}"); continue; fi
         [[ $seen == *"<$cmd>"* ]] && continue; seen+="<$cmd>"
-        todo+=("$cmd"); ids+=("${R_ID[$i]} ${R_DESC[$i]}")
+        t_cmd+=("$cmd"); t_id+=("${R_ID[$i]} ${R_DESC[$i]}"); t_pr+=("$(fix_prio "${R_ID[$i]}")")
     done
-    [[ -n ${HOSTS_FIX:-} ]] && { todo+=("$HOSTS_FIX"); ids+=("SOP STEP 01 /etc/hosts 補一行：$HOSTS_LINE"); }
-    echo -e "設定前：FAIL $CNT_FAIL／WARN $CNT_WARN；可自動設定 ${#todo[@]} 項、要人工 ${#manual[@]} 項（設定前報告：$first_dir）"
+    [[ -n ${HOSTS_FIX:-} ]] && { t_cmd+=("$HOSTS_FIX"); t_id+=("SOP STEP 01 /etc/hosts 補一行：$HOSTS_LINE"); t_pr+=(0); }
+    if [[ -n $AUTO ]]; then   # root 密碼（使用者 12-04 定只在選單 A 做）：環境判斷不出來就傳 UNKNOWN，由 --fix-item 跳過並寫報告
+        t_cmd+=("bash '$SELF' --fix-item rootpw $( [[ -z ${GL_ENV_GUESSED:-}${GL_A_NOENV:-} ]] && echo "$GOLIVE_ENV" || echo UNKNOWN )")
+        t_id+=("root 密碼設成 golive_site.conf 的$( [[ -n ${GL_ENV_GUESSED:-} ]] && echo "（環境判斷不出來，會跳過）" || { [[ $GOLIVE_ENV == UAT ]] && echo 測試機 || echo 正式機; } )密碼（值不顯示）"); t_pr+=(5)
+    fi
+    for p in 0 1 5; do for i in "${!t_cmd[@]}"; do [[ ${t_pr[$i]} == "$p" ]] && { todo+=("${t_cmd[$i]}"); ids+=("${t_id[$i]}"); }; done; done
+    local rps gated=""
+    rps=$(root_pw_state)   # 老賈 12-04：root 已被別人改過（可能已交 PAM）或紀錄檔壞掉 → 選單 A／-y 不做任何自動設定，只檢查出報告；有人在（-F 互動）就警告、讓人決定
+    if [[ -z $AUTO && $1 != yes ]] && [[ $rps == changed_since* || $rps == "unknown mark=1"* ]]; then
+        echo -e "${C_Y}注意：${rps#* * }。這台可能已上線並交 PAM，下面的自動設定可能跟現況衝突，請確認後再回答${C_0}"
+    fi
+    if [[ -n $AUTO || $1 == yes ]]; then
+        if [[ $rps == changed_since* || $rps == "unknown mark=1"* ]]; then
+            echo "[略過] 因 root 密碼狀態，原本可自動設定的 ${#todo[@]} 項$( (( fcb_do )) && echo "＋FCB 逐項" )都沒做：${ids[*]}" > "$WD/gated.txt"
+            A_NOTES+=("這台沒做任何自動設定（只檢查；原本可自動設定的 ${#ids[@]} 項都略過）：${rps#* * }。root 可能已交 PAM 回收，自動改設定可能跟現況衝突；要重做請先確認再人工處理")
+            gated=1; todo=(); ids=(); fcb_do=0
+            echo -e "${C_Y}root 密碼狀態：${rps#* * } → 不做任何自動設定，只檢查出報告${C_0}"
+        fi
+    fi
+    echo -e "設定前：FAIL $CNT_FAIL／WARN $CNT_WARN；可自動設定 ${#todo[@]} 項$( (( fcb_do )) && echo "＋FCB 逐項" )、要人工 ${#manual[@]} 項（設定前報告：$first_dir）"
     for i in "${!todo[@]}"; do echo "  [$((i+1))] ${ids[$i]}"; echo "      ${todo[$i]}"; done
-    if (( ${#todo[@]} == 0 )) && [[ -z $AUTO ]]; then cat "$WD/first.out"; echo -e "\n沒有可自動設定的項目，以上就是完整檢查結果（報告：$first_dir）。"; [[ $1 != yes ]] && edr_offer "$all"; return 0; fi
+    (( fcb_do )) && echo "  [FCB] 2.8 重跑 FCB → 不合格項裡在自動修清單的逐項修 → 再重跑"
+    if (( ${#todo[@]} == 0 && ! fcb_do )) && [[ -z $AUTO ]]; then cat "$WD/first.out"; echo -e "\n沒有可自動設定的項目，以上就是完整檢查結果（報告：$first_dir）。"; [[ $1 != yes ]] && edr_offer "$all"; return 0; fi
     if [[ $1 != yes && -z $AUTO ]]; then
-        local ans; read -r -p "以上 ${#todo[@]} 項會改這台的設定（請確認已有 VM snapshot），要執行嗎？(y/N) " ans </dev/tty || ans=n
+        local ans; read -r -p "以上 ${#todo[@]} 項$( (( fcb_do )) && echo "＋FCB 逐項" )會改這台的設定（請確認已有 VM snapshot），要執行嗎？(y/N) " ans </dev/tty || ans=n
         [[ $ans == y || $ans == Y ]] || { cat "$WD/first.out"; echo -e "\n不做自動設定，這台設定沒有被改。以上就是完整檢查結果（報告：$first_dir）。"; edr_offer "$all"; return 0; }
     fi
     FIXLOG="$WD/fixlog"; : > "$FIXLOG"
     local BK="/root/golive_backup_$(date +%Y%m%d_%H%M%S)" f
     mkdir -p "$BK" && chmod 700 "$BK" || { echo "建不了備份資料夾 $BK，中止，什麼都沒改"; return 2; }
-    for f in "$CHRONY_CONF" /etc/chrony.d /etc/rsyslog.conf /etc/rsyslog.d "$SNMP_CONF" "$BASHRC" /etc/apt/apt.conf.d /etc/profile.d /etc/logrotate.d /etc/hosts /etc/systemd/system.conf /etc/resolv.conf /etc/NetworkManager/conf.d /etc/selinux/config /etc/sudoers /etc/sudoers.d /etc/postfix/main.cf; do
+    for f in "$CHRONY_CONF" /etc/chrony.d /etc/rsyslog.conf /etc/rsyslog.d "$SNMP_CONF" "$BASHRC" /etc/apt/apt.conf.d /etc/profile.d /etc/logrotate.d /etc/hosts /etc/systemd/system.conf /etc/resolv.conf /etc/NetworkManager/conf.d /etc/selinux/config /etc/sudoers /etc/sudoers.d /etc/postfix/main.cf \
+             /etc/ssh/sshd_config /etc/sysconfig/sshd /etc/modprobe.d /etc/sysctl.conf /etc/sysctl.d; do
         [[ -e $f ]] || continue
         cp -a --parents "$f" "$BK/" || { echo "備份 $f 失敗（磁碟滿？），中止，什麼都沒改"; return 2; }
     done
     crontab -l -u root > "$BK/crontab.root" 2>/dev/null || : > "$BK/crontab.root"
     echo -e "\n${C_B}【2/3】自動設定${C_0}（設定檔已備份到 $BK）"
-    { echo "設定前報告：$first_dir"; echo "設定前備份：$BK"
-      echo "還原方式：cp -a $BK/etc/. /etc/ ； crontab $BK/crontab.root ； 再重啟 chronyd/rsyslog/snmpd"; echo; } >> "$FIXLOG"
-    local rc nf=0
+    { echo "設定前報告：$first_dir"; echo "設定前備份：$BK（各項另有自己的備份 /root/golive_backup_fix_<項目>_<時間>）"
+      echo "還原方式：cp -a $BK/etc/. /etc/ ； crontab $BK/crontab.root ； 再重啟 chronyd/rsyslog/snmpd/sshd（root 密碼、Satellite 註冊、裝的套件不會因此還原）"
+      echo "          這次新建的檔要另外刪：/etc/sysctl.d/99-zz-golive-fcb.conf、/etc/modprobe.d/<模組>.conf、/etc/NetworkManager/conf.d/90-dns-none.conf（備份裡沒有的就是新建的）"; echo; } >> "$FIXLOG"
+    local rc nf=0 nskip=0 nok=0 last
     for i in "${!todo[@]}"; do
         echo -e "  ${C_C}▶${C_0} ${ids[$i]}"
         rc=0; timeout 1800 bash -c "${todo[$i]}" </dev/null >"$WD/out" 2>&1 || rc=$?
-        if (( rc == 0 )); then echo -e "    ${C_G}完成${C_0}"; else echo -e "    ${C_R}失敗 rc=$rc${C_0}"; ((nf++)); fi
+        last=$(grep -v '^[[:space:]]*$' "$WD/out" | tail -n 1)
+        if (( rc == 3 )) && [[ $last == SKIP：* ]]; then   # v1.6.19：缺資料跳過（不算失敗），原因列到報告最上面
+            echo -e "    ${C_Y}跳過：${last#SKIP：}${C_0}"; ((nskip++)); A_NOTES+=("${last#SKIP：}")
+            { echo "[跳過] ${ids[$i]}"; echo "  # ${todo[$i]}"; echo "    ${last#SKIP：}"; } >> "$FIXLOG"; continue; fi
+        if (( rc == 0 )); then echo -e "    ${C_G}完成${C_0}"; ((nok++)); else echo -e "    ${C_R}失敗 rc=$rc${C_0}"; ((nf++)); fi
         { echo "[$( ((rc==0)) && echo 完成 || echo "失敗 rc=$rc")] ${ids[$i]}"; echo "  # ${todo[$i]}"
           [[ -s $WD/out ]] && tail -n 20 "$WD/out" | sed 's/^/    /'; } >> "$FIXLOG"
     done
+    if (( fcb_do )); then fcb_stage "$WD"; case $? in 0) ((nok++));; 3) ((nskip++));; *) ((nf++));; esac; fi
     if (( ${#manual[@]} > 0 )); then { echo; echo "要人工處理（本工具不自動改）："; printf '  - %s\n' "${manual[@]}"; } >> "$FIXLOG"; fi
-    if [[ -n $AUTO ]]; then EDR_AUTO_OUT="$WD/edr.out" edr_auto; (( $? == 2 )) && ((nf++))   # R_* 還是第一次檢查的結果；2＝真的裝失敗，算進失敗項數
+    [[ -n $gated && -f $WD/gated.txt ]] && cat "$WD/gated.txt" >> "$FIXLOG"
+    if [[ -n $gated ]]; then :   # 只檢查：EDR 也不裝
+    elif [[ -n $AUTO ]]; then EDR_AUTO_OUT="$WD/edr.out" edr_auto; (( $? == 2 )) && ((nf++))   # R_* 還是第一次檢查的結果；2＝真的裝失敗，算進失敗項數
     elif [[ $1 != yes ]]; then edr_offer ""; fi   # EDR 要選群組，不能走白名單自動做，有人在才問
     echo -e "\n${C_B}【3/3】設定後再檢查（最終報告）${C_0}"
     run_selected "$all"
     FIXLOG=""
-    echo -e "自動設定：完成 $(( ${#todo[@]} - nf )) 項、失敗 $nf 項；要人工 ${#manual[@]} 項（清單在報告最上面）"
+    echo -e "自動設定：完成 $nok 項、跳過 $nskip 項、失敗 $nf 項$( (( fcb_do )) && echo "（含 FCB 階段）" )；要人工 ${#manual[@]} 項（清單在報告最上面）"
     if (( ${#A_NOTES[@]} )); then echo -e "${C_Y}選單 A 沒做到的項目（也列在報告最上面）：${C_0}"; a_notes_text; fi
+    # 給選單 A 讀（重開機前印報告位置與雜湊值）：只寫 root 擁有、別人不可寫、不是連結的檔
+    if [[ -n ${GL_A_RESULT:-} && -f $GL_A_RESULT && ! -L $GL_A_RESULT && $(stat -c %u "$GL_A_RESULT") == 0 ]] && (( (8#$(stat -c %a "$GL_A_RESULT") & 8#022) == 0 )); then
+        printf 'OUT_DIR=%s\nTGZ=%s\nSUMS=%s\nFAIL=%s\nFIXFAIL=%s\nGATED=%s\n' "$OUT_DIR" "${TGZ:-}" "${SUMS:-}" "$CNT_FAIL" "$nf" "${gated:-0}" > "$GL_A_RESULT"; fi
     return $nf
 }
 
@@ -2646,6 +2779,161 @@ GOLIVE_ENV=${GOLIVE_ENV^^}
 #   bash 本檔 --fix-item <dns|firewall|selinux|sysacct|mail|snmp-public|telnet>
 #   -F／選單 A 經白名單呼叫；每項先自己備份要改的檔（/root/golive_backup_fix_<項>_<時間>），改完驗證，驗證失敗還原
 # ============================================================
+# ---- v1.6.19 共用小函式 ----
+sat_status() { subscription-manager status 2>&1 | awk -F: '/Overall Status/{gsub(/^ +| +$/,"",$2);print $2;exit}'; }
+sat_registered() {   # 1.16 檢查與自動註冊共用：Current／Registered 合格；SCA（Simple Content Access）的 Disabled 也算
+    local o s; o=$(subscription-manager status 2>&1); s=$(awk -F: '/Overall Status/{gsub(/^ +| +$/,"",$2);print $2;exit}' <<<"$o")
+    [[ $s == Current || $s == Registered ]] || { [[ $s == Disabled ]] && grep -qi 'Simple Content Access' <<<"$o"; }
+}
+ROOTPW_MARK=/root/.golive_rootpw   # v1.6.19（老賈 12-04）：golive 設過 root 密碼的紀錄；只記時間、shadow 第 3 欄（最後改密碼日）、machine-id、版號，不記密碼或雜湊
+root_shadow_f() { awk -F: -v n="$1" '$1=="root"{print $n; exit}' /etc/shadow 2>/dev/null; }   # 直接讀本機 /etc/shadow（不走 NSS／SSSD）
+root_pw_state() {   # 只讀。印一行「狀態 mark=0|1 原因」：set_by_golive／changed_since／unknown；mark=1＝紀錄檔存在（或曾存在但壞掉）→ 選單 A 當已回收
+    local m=$ROOTPW_MARK rec cur pm mid h
+    [[ $EUID -eq 0 ]] || { echo "unknown mark=1 不是 root，讀不到紀錄檔與 /etc/shadow，無法確認"; return 0; }
+    if [[ ! -e $m && ! -L $m ]]; then echo "unknown mark=0 沒有紀錄檔（golive 沒設過 root 密碼，或紀錄被刪），無法確認"; return 0; fi
+    pm=$(stat -c %a "$m" 2>/dev/null); [[ $pm =~ ^[0-7]+$ ]] || pm=777
+    if [[ -L $m || ! -f $m || $(stat -c %u "$m" 2>/dev/null) != 0 ]] || (( 8#$pm & 8#077 )); then
+        echo "unknown mark=1 紀錄檔 $m 不是 root 擁有的一般檔、或權限不是 600（可能被動過），無法確認"; return 0; fi
+    rec=$(sed -n 's/^SHADOW_LASTCHG=\([0-9]\{1,6\}\)$/\1/p' "$m" 2>/dev/null | head -n 1)
+    [[ -n $rec ]] || { echo "unknown mark=1 紀錄檔 $m 讀不到或格式不對，無法確認"; return 0; }
+    mid=$(sed -n 's/^MACHINE_ID=//p' "$m" | head -n 1)
+    if [[ -n $mid && -s /etc/machine-id && $mid != "$(cat /etc/machine-id)" ]]; then   # 範本殘留的紀錄（從別台 clone 來）＝這台沒被 golive 設過
+        echo "unknown mark=0 紀錄檔是別台機器留下的（machine-id 不同，可能是範本殘留），當作這台沒設過"; return 0; fi
+    cur=$(root_shadow_f 3); h=$(root_shadow_f 2)
+    [[ $cur =~ ^[0-9]+$ ]] || { echo "unknown mark=1 讀不到 /etc/shadow 裡 root 的最後改密碼日，無法確認"; return 0; }
+    if [[ -z $h || $h == [\!*]* ]]; then echo "changed_since mark=1 root 帳號在 golive 設定後被鎖住或密碼被拿掉，可能已交 PAM 回收"; return 0; fi
+    if [[ $cur == "$rec" ]]; then echo "set_by_golive mark=1 root 密碼還是 golive 設的（$(sed -n 's/^SET_AT=//p' "$m" | head -n 1)；同一天內又被改過分辨不出來）"
+    else echo "changed_since mark=1 root 密碼在 golive 設定後被改過（紀錄的最後改密碼日 $rec、現在 $cur），可能已交 PAM 回收"; fi
+}
+root_pw_mark() {   # root 密碼設好（或確認已是設定值）後留紀錄；已是 set_by_golive 就不重寫。原子替換，失敗不動舊檔
+    local d t
+    [[ $(root_pw_state) == set_by_golive* ]] && return 0
+    [[ -d $ROOTPW_MARK && ! -L $ROOTPW_MARK ]] && { echo "$ROOTPW_MARK 是資料夾，紀錄檔寫不進去（請人工看）"; return 1; }
+    d=$(root_shadow_f 3)
+    [[ $d =~ ^[0-9]+$ ]] || { echo "/etc/shadow 的最後改密碼日是空的，紀錄檔沒寫"; return 1; }
+    t=$(umask 077; mktemp /root/.golive_rootpw.XXXX) || { echo "紀錄檔建不起來（/root 不能寫？）"; return 1; }
+    if printf '# golive_check：root 密碼由本工具設定的紀錄（不含密碼或雜湊；給之後判斷 root 是否已被改過／交 PAM）\nSET_AT=%s\nSHADOW_LASTCHG=%s\nMACHINE_ID=%s\nTOOL_VERSION=%s\n' "$(date '+%FT%T%z')" "$d" "$(cat /etc/machine-id 2>/dev/null)" "$GL_VER" > "$t" \
+       && chown 0:0 "$t" && chmod 600 "$t" && mv -Tf -- "$t" "$ROOTPW_MARK"; then
+        echo "已留紀錄 $ROOTPW_MARK（設定時間、最後改密碼日 $d、machine-id、工具版號；不含密碼）"
+    else rm -f -- "$t"; echo "紀錄檔 $ROOTPW_MARK 寫不進去（磁碟滿？）"; return 1; fi
+}
+root_pw_same() {   # $1＝密碼：用 shadow 裡同一個 salt 重算比對（openssl passwd，密碼走 stdin 不進 ps）；比不了（yescrypt、rounds=、沒 openssl）回 1＝當作不同
+    local h a; h=$(getent shadow root | cut -d: -f2)
+    [[ $h =~ ^\$([156])\$([^\$]+)\$ ]] || return 1
+    a=${BASH_REMATCH[1]}; [[ ${BASH_REMATCH[2]} == rounds=* ]] && return 1
+    command -v openssl >/dev/null || return 1
+    [[ $(printf '%s\n' "$1" | openssl passwd -"$a" -salt "${BASH_REMATCH[2]}" -stdin 2>/dev/null) == "$h" ]]
+}
+
+# ---- 2.8 FCB 逐項自動修第一批（v1.6.19）----
+# 對照表：項次後 4 碼（TWGCB-01-012 = RHEL 9 版）|項目名稱（FCB 報告第 4 欄，RHEL 8 項次不同時靠名稱對）|動作（空白分隔）
+#   只收：低風險、改完可以馬上驗證、可以還原的。帳號密碼、PAM、sshd、掛載選項、稽核規則、服務停用都不在這批
+#   動作：own:<檔>:<擁有者>:<可接受群組,…>  mode:<檔>:<最高權限 3 碼>  mod:<核心模組>  sysctl:<鍵>=<值>  rp:<鍵>=<值>（只在單一網卡時做）  grub
+FCBX=(
+ '0001|cramfs檔案系統|mod:cramfs'            '0002|squashfs檔案系統|mod:squashfs'      '0003|udf檔案系統|mod:udf'
+ '0031|USB儲存裝置|mod:usb-storage'
+ '0038|開機載入程式設定檔之所有權|grub'       '0039|開機載入程式設定檔之權限|grub'
+ '0043|記憶體位址空間配置隨機載入|sysctl:kernel.randomize_va_space=2'
+ '0045|/etc/passwd檔案所有權|own:/etc/passwd:root:root'        '0046|/etc/passwd檔案權限|mode:/etc/passwd:644'
+ '0047|/etc/shadow檔案所有權|own:/etc/shadow:root:root,shadow'  '0048|/etc/shadow檔案權限|mode:/etc/shadow:000'
+ '0049|/etc/group檔案所有權|own:/etc/group:root:root'          '0050|/etc/group檔案權限|mode:/etc/group:644'
+ '0051|/etc/gshadow檔案所有權|own:/etc/gshadow:root:root,shadow' '0052|/etc/gshadow檔案權限|mode:/etc/gshadow:000'
+ '0053|/etc/passwd-檔案所有權|own:/etc/passwd-:root:root'      '0054|/etc/passwd-檔案權限|mode:/etc/passwd-:644'
+ '0055|/etc/shadow-檔案所有權|own:/etc/shadow-:root:root,shadow' '0056|/etc/shadow-檔案權限|mode:/etc/shadow-:000'
+ '0057|/etc/group-檔案所有權|own:/etc/group-:root:root'        '0058|/etc/group-檔案權限|mode:/etc/group-:644'
+ '0059|/etc/gshadow-檔案所有權|own:/etc/gshadow-:root:root,shadow' '0060|/etc/gshadow-檔案權限|mode:/etc/gshadow-:000'
+ '0109|所有網路介面禁止傳送ICMP重新導向封包|sysctl:net.ipv4.conf.all.send_redirects=0'
+ '0110|預設網路介面禁止傳送ICMP重新導向封包|sysctl:net.ipv4.conf.default.send_redirects=0'
+ '0111|所有網路介面阻擋來源路由封包|sysctl:net.ipv4.conf.all.accept_source_route=0 sysctl:net.ipv6.conf.all.accept_source_route=0'
+ '0112|預設網路介面阻擋來源路由封包|sysctl:net.ipv4.conf.default.accept_source_route=0 sysctl:net.ipv6.conf.default.accept_source_route=0'
+ '0113|所有網路介面阻擋ICMP重新導向封包|sysctl:net.ipv4.conf.all.accept_redirects=0 sysctl:net.ipv6.conf.all.accept_redirects=0'
+ '0114|預設網路介面阻擋ICMP重新導向封包|sysctl:net.ipv4.conf.default.accept_redirects=0 sysctl:net.ipv6.conf.default.accept_redirects=0'
+ '0115|所有網路介面阻擋安全之ICMP重新導向封包|sysctl:net.ipv4.conf.all.secure_redirects=0'
+ '0116|預設網路介面阻擋安全之ICMP重新導向封包|sysctl:net.ipv4.conf.default.secure_redirects=0'
+ '0117|所有網路介面記錄可疑封包|sysctl:net.ipv4.conf.all.log_martians=1'
+ '0118|預設網路介面記錄可疑封包|sysctl:net.ipv4.conf.default.log_martians=1'
+ '0119|不回應ICMP廣播要求|sysctl:net.ipv4.icmp_echo_ignore_broadcasts=1'
+ '0120|忽略偽造之ICMP錯誤訊息|sysctl:net.ipv4.icmp_ignore_bogus_error_responses=1'
+ '0121|所有網路介面啟用逆向路徑過濾功能|rp:net.ipv4.conf.all.rp_filter=1'
+ '0122|預設網路介面啟用逆向路徑過濾功能|rp:net.ipv4.conf.default.rp_filter=1'
+ '0123|TCP SYN cookies|sysctl:net.ipv4.tcp_syncookies=1'
+ '0124|所有網路介面阻擋IPv6路由器公告訊息|sysctl:net.ipv6.conf.all.accept_ra=0'
+ '0125|預設網路介面阻擋IPv6路由器公告訊息|sysctl:net.ipv6.conf.default.accept_ra=0'
+ '0126|DCCP協定|mod:dccp' '0127|SCTP協定|mod:sctp' '0128|RDS協定|mod:rds' '0129|TIPC協定|mod:tipc'
+)
+FCB_SYSCTL_FILE=/etc/sysctl.d/99-zz-golive-fcb.conf   # 檔名排最後＝最後套用、蓋過別的檔
+fcbx_acts() {   # $1 項次 $2 名稱 → 印對照到的動作（沒有＝空）；RHEL 9 版項次直接對，其他版本用名稱對
+    local e id nm
+    for e in "${FCBX[@]}"; do
+        IFS='|' read -r id nm _ <<<"$e"
+        if [[ $1 == "TWGCB-01-012-$id" || ( -n $2 && $2 == "$nm" ) ]]; then printf '%s\n' "${e#*|*|}"; return 0; fi
+    done; return 1
+}
+fcb_act_ok() {   # 動作字串必須是對照表裡有的（--fix-item fcb 不接受表外的任意動作）
+    local e a; for e in "${FCBX[@]}"; do for a in ${e#*|*|}; do [[ $a == "$1" ]] && return 0; done; done; return 1
+}
+fcb_act() {   # 做一個動作：先備份、改、驗證，沒過就還原。印一行結果
+    local a=$1 f o g m cur nm bk k v old ff l
+    fcb_act_ok "$a" || { echo "  ✗ $a 不在自動修對照表，不做"; return 1; }
+    case $a in
+    own:*)   IFS=: read -r _ f o g <<<"$a"
+        [[ -e $f ]] || { echo "  - $f 不存在，略過"; return 0; }
+        [[ -L $f ]] && { echo "  ✗ $f 是連結，不改"; return 1; }
+        cur=$(stat -c '%U:%G' "$f"); [[ ${cur%%:*} == "$o" && ",$g," == *",${cur#*:},"* ]] && { echo "  ✓ $f 擁有者已是 $cur"; return 0; }
+        chown "$o:${g%%,*}" "$f" && [[ $(stat -c '%U:%G' "$f") == "$o:${g%%,*}" ]] && { echo "  ✓ $f 擁有者 $cur → $o:${g%%,*}（還原：chown $cur $f）"; return 0; }
+        chown "$cur" "$f"; echo "  ✗ $f 擁有者改不了，已還原 $cur"; return 1 ;;
+    mode:*)  IFS=: read -r _ f m <<<"$a"
+        [[ -e $f ]] || { echo "  - $f 不存在，略過"; return 0; }
+        [[ -L $f ]] && { echo "  ✗ $f 是連結，不改"; return 1; }
+        cur=$(stat -c %a "$f"); nm=$(printf '%03o' $(( 8#$cur & 8#$m & 8#777 )))
+        (( (8#$cur & ~8#$m & 8#7777) == 0 )) && { echo "  ✓ $f 權限 $cur 已符合（≤$m）"; return 0; }
+        chmod "$nm" "$f" && (( 8#$(stat -c %a "$f") == 8#$nm )) && { echo "  ✓ $f 權限 $cur → $nm（還原：chmod $cur $f）"; return 0; }
+        chmod "$cur" "$f"; echo "  ✗ $f 權限改不了，已還原 $cur"; return 1 ;;
+    grub)   local gf rc=0; for gf in /boot/grub2/grub.cfg /boot/grub2/grubenv /boot/grub2/user.cfg; do
+            [[ -e $gf ]] || continue
+            [[ -L $gf ]] && { echo "  ✗ $gf 是連結（UEFI？），不改，請人工照 FCB 說明改 /etc/fstab 的 /boot/efi 選項"; rc=1; continue; }
+            [[ $(stat -f -c %T "$gf" 2>/dev/null) == msdos || $(stat -f -c %T "$gf" 2>/dev/null) == vfat ]] && { echo "  ✗ $gf 在 FAT（UEFI），權限要改 /etc/fstab 掛載選項，不自動改"; rc=1; continue; }
+            fcb_act_raw_own "$gf" root root || rc=1; fcb_act_raw_mode "$gf" 600 || rc=1
+        done; return $rc ;;
+    mod:*)  m=${a#mod:}; [[ $m =~ ^[a-z0-9_-]+$ ]] || return 1
+        f=/etc/modprobe.d/$m.conf; [[ -L $f ]] && { echo "  ✗ $f 是連結，不改"; return 1; }
+        bk=$FCB_TMP/mod_$m; mkdir -p "$bk" && { [[ ! -e $f ]] || cp -a --parents "$f" "$bk/"; } || return 1
+        [[ -s $f && -n $(tail -c1 "$f") ]] && echo >> "$f"   # 檔尾沒換行先補，不黏行
+        { grep -qE "^[[:space:]]*install[[:space:]]+$m[[:space:]]+/bin/(true|false)" "$f" 2>/dev/null || echo "install $m /bin/true"
+          grep -qE "^[[:space:]]*blacklist[[:space:]]+$m([[:space:]]|$)" "$f" 2>/dev/null || echo "blacklist $m"; } > "$f.golive_add" \
+          && cat "$f.golive_add" >> "$f" && chmod 644 "$f"; rm -f "$f.golive_add"
+        if modprobe -n -v "$m" 2>&1 | grep -Eq 'install /bin/(true|false)'; then
+            l=""; lsmod 2>/dev/null | awk '{print $1}' | grep -qx "${m//-/_}" && { rmmod "${m//-/_}" 2>/dev/null && l="，已卸載" || l="，目前載入中、重開機後生效"; }
+            echo "  ✓ 模組 $m 已停用（$f$l；還原：刪掉 $f 裡這兩行）"; return 0; fi
+        if [[ -e $bk$f ]]; then cp -a "$bk$f" "$f"; else rm -f "$f"; fi
+        echo "  ✗ 模組 $m 停用驗證沒過（modprobe -n -v $m 沒出現 install /bin/true），已還原"; return 1 ;;
+    sysctl:*|rp:*) k=${a#*:}; v=${k#*=}; k=${k%%=*}
+        [[ $k =~ ^[a-z0-9_.]+$ && $v =~ ^[0-9]+$ ]] || return 1
+        if [[ $a == rp:* ]] && (( $(ip -4 -o addr show up scope global 2>/dev/null | awk '{print $2}' | grep -Ev '^(docker|veth|virbr|br-|cni|flannel|cali)' | sort -u | wc -l) > 1 )); then
+            echo "  - $k：有 IP 的網卡不只一張，嚴格逆向路徑過濾可能擋掉不對稱路由的封包，略過（人工評估）"; return 0; fi
+        old=$(sysctl -n "$k" 2>/dev/null) || { [[ $k == net.ipv6.* ]] && { echo "  - $k 不存在（IPv6 關閉），略過"; return 0; }; echo "  ✗ $k 不存在"; return 1; }
+        bk=$FCB_TMP/sysctl_$k; mkdir -p "$bk" && cp -a --parents /etc/sysctl.conf /etc/sysctl.d "$bk/" 2>/dev/null; [[ -d $bk/etc/sysctl.d ]] || return 1
+        # 別的檔把同一個鍵設成別的值 → 註解掉（FCB 也會檢查設定檔），我們的檔放最後
+        local kr=${k//./\\.} wok=1
+        for ff in /etc/sysctl.conf /etc/sysctl.d/*.conf; do   # 只註解「值不一樣」的那幾行（同一檔可能前面 0 後面 1）
+            [[ -f $ff && ! -L $ff && $ff != "$FCB_SYSCTL_FILE" ]] || continue
+            grep -Eq "^[[:space:]]*$kr[[:space:]]*=" "$ff" || continue
+            grep -Ev "^[[:space:]]*$kr[[:space:]]*=[[:space:]]*$v[[:space:]]*$" "$ff" | grep -Eq "^[[:space:]]*$kr[[:space:]]*=" || continue
+            sed -i -E "/^[[:space:]]*$kr[[:space:]]*=[[:space:]]*$v[[:space:]]*$/! s/^([[:space:]]*$kr[[:space:]]*=)/#golive-fcb# \1/" "$ff" && echo "    （$ff 裡 $k 設成別的值，已註解）" || wok=0
+        done
+        { touch "$FCB_SYSCTL_FILE" && chmod 644 "$FCB_SYSCTL_FILE" && sed -i -E "/^[[:space:]]*$kr[[:space:]]*=/d" "$FCB_SYSCTL_FILE" && echo "$k = $v" >> "$FCB_SYSCTL_FILE" \
+          && grep -qx "$kr = $v" "$FCB_SYSCTL_FILE"; } || wok=0   # 寫不進檔（磁碟滿）＝重開機會失效，不能算成功
+        if (( wok )) && sysctl -q -w "$k=$v" >/dev/null 2>&1 && [[ $(sysctl -n "$k" 2>/dev/null) == "$v" ]]; then
+            [[ $k == net.ipv4.* ]] && sysctl -q -w net.ipv4.route.flush=1 >/dev/null 2>&1
+            echo "  ✓ $k $old → $v（寫在 $FCB_SYSCTL_FILE）"; return 0; fi
+        cp -a "$bk/etc/sysctl.conf" /etc/sysctl.conf 2>/dev/null; cp -a "$bk/etc/sysctl.d/." /etc/sysctl.d/ 2>/dev/null   # 只還原這個動作之前的樣子
+        [[ -e $bk$FCB_SYSCTL_FILE ]] || rm -f "$FCB_SYSCTL_FILE"
+        sysctl -q -w "$k=$old" >/dev/null 2>&1; echo "  ✗ $k 設不成 $v，已還原 $old"; return 1 ;;
+    esac
+}
+fcb_act_raw_own()  { local c; c=$(stat -c '%U:%G' "$1"); [[ $c == "$2:$3" ]] && return 0; chown "$2:$3" "$1" && echo "  ✓ $1 擁有者 $c → $2:$3（還原：chown $c $1）" || { echo "  ✗ $1 擁有者改不了"; return 1; }; }
+fcb_act_raw_mode() { local c n; c=$(stat -c %a "$1"); n=$(printf '%o' $(( 8#$c & 8#$2 ))); [[ $n == "$c" ]] && return 0; chmod "$n" "$1" && echo "  ✓ $1 權限 $c → $n（還原：chmod $c $1）" || { echo "  ✗ $1 權限改不了"; return 1; }; }
+
 fix_bk() {   # $1 項目名，其餘＝要備份的路徑；印出備份資料夾
     local d="/root/golive_backup_fix_$1_$(date +%Y%m%d_%H%M%S)_$$_$RANDOM" p; shift
     mkdir -p "$d" && chmod 700 "$d" || return 1
@@ -2653,7 +2941,7 @@ fix_bk() {   # $1 項目名，其餘＝要備份的路徑；印出備份資料�
     echo "$d"
 }
 fix_item() {
-    local bk rc=0 s g x
+    local bk rc=0 s g x r
     case $1 in
     dns)   # 1.3：只寫 search＋nameserver（本機房 DNS），不動 IP；RHEL 先設 NetworkManager dns=none 免被蓋回
         resolve_site; local want=${EXPECT_DNS:-$SITE_DNS}
@@ -2661,10 +2949,13 @@ fix_item() {
         [[ -L /etc/resolv.conf ]] && { echo "/etc/resolv.conf 是連結（systemd-resolved／resolvconf 管理），不自動改，請人工"; return 2; }
         for x in $want $DNS_SEARCH; do [[ $x =~ ^[A-Za-z0-9.:-]+$ ]] || { echo "DNS 設定值格式不對（$x），不改"; return 2; }; done
         bk=$(fix_bk dns /etc/resolv.conf /etc/NetworkManager/conf.d) || return 1; echo "已備份到 $bk"
+        # v1.6.19：範本常把手寫的 resolv.conf 加 chattr +i（不讓 NetworkManager 蓋）→ 先拿掉，寫完（或還原後）加回
+        local imm=0; if [[ -f /etc/resolv.conf ]] && command -v lsattr >/dev/null && lsattr -d /etc/resolv.conf 2>/dev/null | awk '$1 ~ /i/{f=1} END{exit !f}'; then
+            chattr -i /etc/resolv.conf && imm=1 && echo "resolv.conf 有 chattr +i（不可改），先拿掉，改完加回" || { echo "resolv.conf 有 chattr +i 且拿不掉，不改"; return 1; }; fi
         { [[ -n $DNS_SEARCH ]] && echo "search $DNS_SEARCH"; for x in $want; do echo "nameserver $x"; done
           grep -E '^[[:space:]]*options[[:space:]]' "$bk/etc/resolv.conf" 2>/dev/null || true; } > /etc/resolv.conf.golive_new \
           && chmod 644 /etc/resolv.conf.golive_new && mv -f /etc/resolv.conf.golive_new /etc/resolv.conf \
-          || { rm -f /etc/resolv.conf.golive_new; cp -a "$bk/etc/resolv.conf" /etc/resolv.conf 2>/dev/null; echo "寫 resolv.conf 失敗，已還原"; return 1; }
+          || { rm -f /etc/resolv.conf.golive_new; cp -a "$bk/etc/resolv.conf" /etc/resolv.conf 2>/dev/null; (( imm )) && chattr +i /etc/resolv.conf; echo "寫 resolv.conf 失敗，已還原"; return 1; }
         command -v restorecon >/dev/null && restorecon /etc/resolv.conf 2>/dev/null
         local ok=0 ns; for ns in $want; do   # 驗證新的 DNS 有回應（裁判 2026-12-03）；有 dig／nslookup 查 search 網域，沒有就試 TCP 53
             if command -v dig >/dev/null; then timeout 6 dig +time=2 +tries=1 @"$ns" "${DNS_SEARCH:-.}" SOA >/dev/null 2>&1 && ok=1
@@ -2672,7 +2963,8 @@ fix_item() {
             else timeout 4 bash -c "exec 3<>/dev/tcp/$ns/53" 2>/dev/null && ok=1; fi
             (( ok )) && { echo "DNS $ns 有回應"; break; }
         done
-        (( ok )) || { echo "新的 DNS 都沒回應，還原 resolv.conf"; cp -a "$bk/etc/resolv.conf" /etc/resolv.conf; return 1; }
+        (( ok )) || { echo "新的 DNS 都沒回應，還原 resolv.conf"; cp -a "$bk/etc/resolv.conf" /etc/resolv.conf; (( imm )) && chattr +i /etc/resolv.conf; return 1; }
+        (( imm )) && chattr +i /etc/resolv.conf && echo "chattr +i 已加回"
         if [[ $OS_FAMILY == rhel && -d /etc/NetworkManager/conf.d ]]; then   # resolv.conf 寫好才叫 NetworkManager 別蓋回
             printf '[main]\ndns=none\n' > /etc/NetworkManager/conf.d/90-dns-none.conf && chmod 644 /etc/NetworkManager/conf.d/90-dns-none.conf
             systemctl reload NetworkManager 2>/dev/null || true
@@ -2750,10 +3042,144 @@ fix_item() {
         fi
         sleep 1; listening 23 && { echo "port 23 還開著（不是 telnet 服務端佔用？），請人工 ss -tlnp | grep :23"; rc=1; }
         return $rc ;;
-    *) echo "未知項目 $1（dns|firewall|selinux|sysacct|mail|snmp-public|telnet）"; return 2 ;;
+    snmp)   # 1.10（v1.6.19）：沒裝就裝 → 註解 public（同 3.4 規則）→ 加 rocommunity <golive_site.conf 的值> → 啟動＋開機啟動；值不印、不進報告
+        [[ -n $SNMP_COMMUNITY && $SNMP_COMMUNITY != *"<填入>"* ]] || { echo "SKIP：golive_site.conf 沒填 SNMP_COMMUNITY，SNMP 沒設"; return 3; }
+        [[ $SNMP_COMMUNITY =~ ^[A-Za-z0-9_.@%+=:!-]{1,64}$ ]] || { echo "SKIP：SNMP_COMMUNITY 含空白、# 或特殊字元（只收英數與 _.@%+=:!-，最多 64 字），不自動寫"; return 3; }
+        [[ ${SNMP_COMMUNITY,,} == public ]] && { echo "SKIP：SNMP_COMMUNITY 不可以是 public"; return 3; }
+        local pm; pm=$(stat -c %a "$SITE_CONF" 2>/dev/null)   # 裁判 2026-12-04：community 跟 root 密碼一樣，conf 要 600 才用
+        [[ ! -L $SITE_CONF && $(stat -c %u "$SITE_CONF" 2>/dev/null) == 0 && ( $pm == 600 || $pm == 400 ) ]] \
+            || { echo "SKIP：SNMP 沒設：golive_site.conf 要 root 擁有、不是連結、權限 600（現在 ${pm:-?}；chmod 600 $SITE_CONF 後重按 A）"; return 3; }
+        if [[ ! -f $SNMP_CONF ]]; then
+            local sp="net-snmp net-snmp-utils"; [[ $OS_FAMILY == deb ]] && sp="snmpd snmp"
+            echo "沒裝 SNMP，安裝 $sp"
+            # shellcheck disable=SC2086
+            $PKG_INSTALL $sp 2>&1 | tail -n 3 || true
+            [[ -f $SNMP_CONF ]] || { echo "裝不起來（repo 沒設好？Satellite 註冊了嗎？），SNMP 沒設"; return 1; }
+        fi
+        [[ -L $SNMP_CONF ]] && { echo "$SNMP_CONF 是連結，不自動改"; return 2; }
+        bk=$(fix_bk snmp "$SNMP_CONF") || return 1; echo "已備份到 $bk"
+        sed -i -E "/$SNMP_PUB_RE/I s/^/#golive-3.4# /" "$SNMP_CONF" || return 1
+        if snmp_has_comm; then echo "已有 rocommunity $SNMP_MASK，不重複加"
+        else { [ -z "$(tail -c1 "$SNMP_CONF")" ] || echo; printf 'rocommunity %s\n' "$SNMP_COMMUNITY"; } >> "$SNMP_CONF" \
+                 || { cp -a "$bk$SNMP_CONF" "$SNMP_CONF"; echo "寫入失敗，已還原"; return 1; }
+             echo "已加 rocommunity $SNMP_MASK（值不顯示）"; fi
+        [[ $(stat -c %a "$SNMP_CONF") =~ [1-7]$|[1-7].$ ]] && chmod go-rwx "$SNMP_CONF" && echo "（$SNMP_CONF 原本別人可讀，已改成只有擁有者能讀）"
+        systemctl enable "$SNMP_SVC" >/dev/null 2>&1 || echo "（enable $SNMP_SVC 失敗，開機不會自動起來）"
+        if systemctl restart "$SNMP_SVC" 2>/dev/null && sleep 1 && svc_active "$SNMP_SVC" && snmp_has_comm; then echo "$SNMP_SVC 執行中；community $SNMP_MASK"; return 0; fi
+        echo "$SNMP_SVC 起不來，還原設定"; cp -a "$bk$SNMP_CONF" "$SNMP_CONF"; systemctl try-restart "$SNMP_SVC"; return 1 ;;
+    satellite)   # 1.16（v1.6.19）：/opt 的 register_satellite*.tgz 解開跑 register_satellite.sh；腳本內含 token → 輸出只寫 root 600 的 log，成功就刪，不進報告
+        [[ $OS_FAMILY == rhel ]] && command -v subscription-manager >/dev/null || { echo "不是 RHEL 或沒有 subscription-manager，不用註冊"; return 0; }
+        sat_registered && { echo "已註冊（$(sat_status)），不重跑"; return 0; }
+        local sd=/opt/register_satellite sx=/opt/register_satellite/register_satellite.sh tg lg r
+        if [[ ! -e $sx ]]; then
+            tg=$(ls -1t /opt/register_satellite*.tgz /opt/register_satellite*.tar.gz 2>/dev/null | head -n 1)
+            [[ -n $tg ]] || { echo "SKIP：Satellite 沒註冊：/opt 找不到 register_satellite*.tgz（新機範本應該有；放進 /opt 後重按 A）"; return 3; }
+            fcb_trusted "$tg" || { echo "SKIP：Satellite 沒註冊：$tg 不是 root 擁有或別人可寫，不解開"; return 3; }
+            x=$(tar -tvzf "$tg" 2>/dev/null) || { echo "$tg 解不開（壞檔？）"; return 1; }
+            if grep -Eq '^[lh]' <<<"$x" || tar -tzf "$tg" | grep -Evq '^(\./)?register_satellite(/|$)' || tar -tzf "$tg" | grep -Eq '(^|/)\.\.(/|$)'; then
+                echo "SKIP：Satellite 沒註冊：$tg 裡面不是只有 register_satellite/ 資料夾（或有連結、..），不解開"; return 3; fi
+            [[ -e $sd ]] && { echo "SKIP：Satellite 沒註冊：$sd 已存在但沒有 register_satellite.sh，請人工看"; return 3; }
+            tar -xzf "$tg" -C /opt --no-same-owner --no-same-permissions || { echo "解開 $tg 失敗"; return 1; }
+            chown -R root:root "$sd"; echo "已解開 $tg → $sd"
+        fi
+        chmod -R go-rwx "$sd" 2>/dev/null   # 腳本內含 token：只有 root 能讀
+        [[ ! -L $sd && $(stat -c %U "$sd" 2>/dev/null) == root ]] && fcb_trusted "$sx" && ! stat -c %A "$sd" | cut -c6,9 | grep -q w \
+            || { echo "SKIP：Satellite 沒註冊：$sx 或資料夾不是 root 專用，不執行"; return 3; }
+        lg="/var/log/golive_satellite_$(date +%Y%m%d_%H%M%S).log"
+        ( umask 077; cd "$sd" && timeout 1500 bash "$sx" </dev/null >"$lg" 2>&1 ); r=$?
+        if sat_registered; then rm -f "$lg"; echo "Satellite 註冊完成（subscription-manager status：$(sat_status)）"; return 0; fi
+        chmod 600 "$lg" 2>/dev/null
+        echo "register_satellite.sh 跑完（rc=$r）但還沒註冊（$(sat_status)）；執行紀錄 $lg（內含 token，root 600，只在本機看、看完刪掉）"; return 1 ;;
+    ssh)   # 3.1（v1.6.19）：去掉弱演算法；sshd -t 過才重啟、起不來還原（已連著的 SSH 不會斷：sshd 重啟不殺既有連線）
+        command -v sshd >/dev/null || { echo "沒有 sshd，不用改"; return 0; }
+        local cfg=/etc/ssh/sshd_config sc=/etc/sysconfig/sshd svc=sshd pol np t k lst o newblk sc_new=0
+        [[ -f $cfg && ! -L $cfg ]] || { echo "$cfg 不是一般檔，不自動改"; return 2; }
+        systemctl cat sshd >/dev/null 2>&1 || svc=ssh
+        pol=$(ssh_policy_args)
+        # shellcheck disable=SC2086
+        t=$(sshd -T $pol 2>&1) || { echo "sshd -T 失敗，先修 sshd_config 語法：$(head -n 1 <<<"$t")"; return 2; }
+        [[ -n $(ssh_weak_of "$t") ]] || { echo "已經沒有弱演算法"; return 0; }
+        [[ -e $sc ]] || sc_new=1
+        bk=$(fix_bk ssh "$cfg" "$sc") || return 1; echo "已備份到 $bk"
+        ssh_undo() { cp -a "$bk$cfg" "$cfg"; if (( sc_new )); then rm -f "$sc"; elif [[ -f $bk$sc ]]; then cp -a "$bk$sc" "$sc"; fi; }
+        if [[ -n $pol ]]; then
+            # RHEL 8：系統加密政策從指令列帶 -o（比 sshd_config 優先）→ 在 /etc/sysconfig/sshd 放一份「去掉弱演算法」的同一串，其他政策（主機金鑰等）不變
+            np=""; for o in $pol; do
+                case $o in -oCiphers=*|-oMACs=*|-oKexAlgorithms=*)
+                    k=${o%%=*}; lst=$(tr ',' '\n' <<<"${o#*=}" | grep -Eiv "$SSH_WEAK_RE" | paste -sd, -)
+                    [[ -n $lst ]] || { echo "${k#-o} 去掉弱的就沒有可用的，不改"; ssh_undo; return 2; }
+                    o="$k=$lst";; esac
+                np+="${np:+ }$o"
+            done
+            { [[ ! -f $sc ]] || { sed -i -E '/^[[:space:]]*CRYPTO_POLICY=/s/^/#golive-3.1# /' "$sc" && { [ -z "$(tail -c1 "$sc")" ] || echo >> "$sc"; }; }; } \
+                && printf "# golive-3.1：sshd 用的系統加密政策去掉弱演算法（v%s 自動設定；還原＝刪這兩行、拿掉行首 #golive-3.1# ）\nCRYPTO_POLICY='%s'\n" "$GL_VER" "$np" >> "$sc" \
+                || { ssh_undo; echo "寫 $sc 失敗，已還原"; return 1; }
+            (( sc_new )) && chmod 640 "$sc"; echo "已在 $sc 設 CRYPTO_POLICY（系統政策去掉弱演算法，其他不變）"
+        else
+            newblk="# golive-3.1 BEGIN（v$GL_VER 自動設定：去掉弱加密；放最前面，sshd 第一個出現的設定才算）"
+            for k in Ciphers MACs KexAlgorithms; do
+                lst=$(awk -v k="${k,,}" '$1==k{print $2; exit}' <<<"$t" | tr ',' '\n' | grep -Eiv "$SSH_WEAK_RE" | paste -sd, -)
+                [[ -n $lst ]] || { echo "$k 去掉弱的就沒有可用的，不改"; ssh_undo; return 2; }
+                newblk+=$'\n'"$k $lst"
+            done
+            newblk+=$'\n'"# golive-3.1 END"
+            if [[ $(grep -c '^# golive-3.1 BEGIN' "$cfg") != "$(grep -c '^# golive-3.1 END' "$cfg")" ]] \
+               || awk '/^# golive-3.1 BEGIN/{if(o)bad=1;o=1} /^# golive-3.1 END/{if(!o)bad=1;o=0} END{exit !(bad||o)}' "$cfg"; then
+                echo "$cfg 裡上次留下的 golive-3.1 區塊 BEGIN／END 不成對，不自動改（避免刪到後面的設定），請人工看"; ssh_undo; return 2; fi
+            { printf '%s\n' "$newblk"; sed '/^# golive-3.1 BEGIN/,/^# golive-3.1 END/d' "$bk$cfg"; } > "$cfg.golive_new" \
+                && chmod --reference="$bk$cfg" "$cfg.golive_new" && chown --reference="$bk$cfg" "$cfg.golive_new" && mv -f "$cfg.golive_new" "$cfg" \
+                || { rm -f "$cfg.golive_new"; ssh_undo; echo "寫 $cfg 失敗，已還原"; return 1; }
+            command -v restorecon >/dev/null && restorecon "$cfg" 2>/dev/null
+            echo "已在 $cfg 最前面明列 Ciphers／MACs／KexAlgorithms（去掉弱的）"
+        fi
+        pol=$(ssh_policy_args)   # 用改完的政策（RHEL 8 改的是 /etc/sysconfig/sshd，要帶 -o 才測得到）
+        # shellcheck disable=SC2086
+        o=$(sshd -t $pol 2>&1) || { echo "sshd -t 沒過（$o），還原"; ssh_undo; return 1; }
+        # shellcheck disable=SC2086
+        t=$(sshd -T $pol 2>&1) && grep -q '^ciphers ' <<<"$t" || { echo "改完 sshd -T 讀不出設定（$(head -n 1 <<<"$t")），還原"; ssh_undo; return 1; }
+        o=$(ssh_weak_of "$t")
+        [[ -z $o ]] || { echo "改完還有弱演算法（$o），還原"; ssh_undo; return 1; }
+        if systemctl restart "$svc" && sleep 2 && systemctl is-active --quiet "$svc"; then echo "$svc 已重啟，弱演算法已去掉（原本連著的 SSH 不受影響）"; return 0; fi
+        echo "$svc 重啟後沒起來，還原並再重啟"; ssh_undo; systemctl restart "$svc"; systemctl is-active --quiet "$svc" && echo "已還原，$svc 執行中" || echo "★ 還原後 $svc 還是沒起來，請馬上從 vCenter 主控台處理"; return 1 ;;
+    rootpw)   # 選單 A（v1.6.19，使用者 12-04 定用明碼）：root 密碼設成 golive_site.conf 的 ROOT_PW_PROD／ROOT_PW_UAT；不印值、chpasswd 走 stdin；設好留紀錄檔（不含密碼／雜湊）
+        [[ $2 == PROD || $2 == UAT ]] || { echo "SKIP：root 密碼沒改：正式／測試判斷不出來（golive_site.conf 補 SITE_MAP 第三欄或 GOLIVE_ENV）"; return 3; }
+        local pv="ROOT_PW_$2" pm pw zn; zn=$( [[ $2 == UAT ]] && echo 測試機 || echo 正式機 )
+        x=$(root_pw_state)   # 每次改之前再查一次（A 從開頭到這裡可能隔十幾分鐘）；已被別人改過／紀錄壞掉就不碰
+        [[ $x == changed_since* || $x == "unknown mark=1"* ]] && { echo "SKIP：root 密碼沒改：${x#* * }"; return 3; }
+        pm=$(stat -c %a "$SITE_CONF" 2>/dev/null)
+        [[ ! -L $SITE_CONF && $(stat -c %u "$SITE_CONF" 2>/dev/null) == 0 && ( $pm == 600 || $pm == 400 ) ]] \
+            || { echo "SKIP：root 密碼沒改：golive_site.conf 要 root 擁有、不是連結、權限 600（現在 ${pm:-?}；chmod 600 $SITE_CONF 後重按 A）"; return 3; }
+        pw=${!pv-}
+        [[ -n $pw && $pw != *"<填入>"* ]] || { echo "SKIP：root 密碼沒改：golive_site.conf 沒填 $pv"; return 3; }
+        [[ $pw != *[$'\n\r']* ]] || { echo "SKIP：root 密碼沒改：$pv 含換行"; return 3; }
+        if root_pw_same "$pw"; then echo "root 密碼已經是${zn}的設定值，不改"; root_pw_mark || return 1; return 0; fi
+        bk=$(fix_bk rootpw /etc/shadow) || return 1; echo "已備份 /etc/shadow 到 $bk"
+        x=$(printf 'root:%s\n' "$pw" | chpasswd -c SHA512 2>&1); r=$?   # 固定 SHA512（RHEL 預設、FCB 要求）；下次才比得出「已經一樣」
+        x=${x//"$pw"/****}
+        (( r == 0 )) || { echo "chpasswd 失敗（rc=$r）：$(head -n 2 <<<"$x")；root 密碼沒變"; return 1; }
+        x=$(getent shadow root | cut -d: -f2)   # 驗證：比得了（$1/$5/$6、沒有 rounds=、有 openssl）才比；login.defs 設 SHA_CRYPT_MIN_ROUNDS 時會是 $6$rounds=…，比不了就信 chpasswd 的結果
+        if [[ $x == \$[156]\$* && $x != \$[156]\$rounds=* ]] && command -v openssl >/dev/null && ! root_pw_same "$pw"; then
+            echo "改完比對不符，還原 /etc/shadow"; cp -a "$bk/etc/shadow" /etc/shadow; command -v restorecon >/dev/null && restorecon /etc/shadow 2>/dev/null; return 1; fi
+        if ! root_pw_mark; then   # 沒紀錄＝之後判斷不出是誰改的 → 寧可還原，狀態一致
+            echo "紀錄檔沒寫成，還原 /etc/shadow（root 密碼回到原本）"; cp -a "$bk/etc/shadow" /etc/shadow; command -v restorecon >/dev/null && restorecon /etc/shadow 2>/dev/null; return 1; fi
+        echo "root 密碼已設成${zn}的設定值（值不顯示；上線後請照規定改掉）"; return 0 ;;
+    fcb)   # 2.8（v1.6.19）FCB 逐項自動修第一批：參數＝fcb_actions 對照表的動作；每個動作先備份、改完驗證、沒過就還原
+        shift; local a n_ok=0 n_bad=0 FCB_TMP
+        (( $# )) || { echo "沒有要修的 FCB 項目"; return 0; }
+        bk=$(fix_bk fcb /etc/modprobe.d /etc/sysctl.conf /etc/sysctl.d) || return 1
+        for a in /etc/passwd /etc/shadow /etc/group /etc/gshadow /etc/passwd- /etc/shadow- /etc/group- /etc/gshadow- /boot/grub2/grub.cfg /boot/grub2/grubenv /boot/grub2/user.cfg; do
+            [[ -e $a ]] && stat -c '%a %U:%G %n' "$a"; done > "$bk/權限_改之前.txt"
+        echo "已備份到 $bk（檔案權限改之前的樣子在 權限_改之前.txt）"
+        FCB_TMP=$(mktemp -d /tmp/golive_fcb_XXXX) || return 1
+        for a in "$@"; do
+            if fcb_act "$a"; then ((n_ok++)); else ((n_bad++)); fi
+        done
+        [[ $FCB_TMP == /tmp/golive_fcb_* ]] && rm -r -f -- "$FCB_TMP"
+        echo "FCB 逐項：完成 $n_ok、失敗 $n_bad"; (( n_bad == 0 )) ;;
+    *) echo "未知項目 $1（dns|firewall|selinux|sysacct|mail|snmp-public|telnet|snmp|satellite|ssh|rootpw|fcb）"; return 2 ;;
     esac
 }
-if [[ $1 == --fix-item ]]; then [[ $EUID -eq 0 ]] || { echo "--fix-item 要 root"; exit 2; }; fix_item "$2"; exit $?; fi
+if [[ $1 == --fix-item ]]; then [[ $EUID -eq 0 ]] || { echo "--fix-item 要 root"; exit 2; }; fix_item "${@:2}"; exit $?; fi   # v1.6.19：原本只傳 $2，sysacct PROD 的 PROD 收不到
 if [[ $1 == --install-cmdlog ]]; then cmdlog_install; exit $?; fi
 if [[ $1 == --install-arcsight ]]; then
     case $2 in ""|-n) ;; *) echo "未知參數 $2（--install-arcsight 只接受 -n）"; exit 2;; esac
@@ -2767,10 +3193,15 @@ if [[ $1 == --print-env ]]; then   # 選單 A 用：印 PROD／UAT／UNKNOWN（c
         *) echo "golive_site.conf 的 GOLIVE_ENV=$GOLIVE_ENV 不是 PROD 或 UAT，判成環境不明" >&2; echo UNKNOWN; exit 3;;
     esac; exit 0
 fi
+if [[ $1 == --root-pw-state ]]; then   # 只讀：印一行「狀態 mark=0|1 原因」（狀態＝set_by_golive／changed_since／unknown；給選單 A 與 WEBITv3）
+    root_pw_state >&3; exit 0   # 只有這一行走 stdout（fd3），其他訊息走 stderr
+fi
 if [[ $1 == --sitecheck-json ]]; then   # 不問環境、不產檔：JSON 走 fd3（開頭已把 stdout 導到 stderr）
     sc_collect >&3; exit 0
 fi
 GL_AUTO_ENVNOTE=""
+# v1.6.19：選單 A 判斷不出正式／測試時會帶 -e PROD＋GL_A_NOENV=1 → 也要當「猜的」（舊版會當確定是正式機：1.17 可能自動拿掉系統帳號 sudo、1.6 判 FAIL）
+[[ -n ${GL_A_NOENV:-} ]] && GL_ENV_GUESSED=1
 if [[ $1 == -F || $1 == --fix ]] && [[ " ${*:2} " == *" --auto "* ]]; then   # --auto 一律不問：沒給 -e 就自己判，判不出來以正式機檢查但不裝 EDR、記進報告
     if [[ $GOLIVE_ENV != PROD && $GOLIVE_ENV != UAT ]]; then
         _bad=$GOLIVE_ENV; resolve_site; GOLIVE_ENV=${SITE_ZONE:-}
@@ -2810,8 +3241,11 @@ case "$1" in
                echo "      $0 --install-cmdlog   只安裝「每個人的指令紀錄」（2.2：history 帶時間＋每個指令寫 $CMDLOG_FILE，先備份）"
                echo "      $0 --install-arcsight [-n]   只設定 syslog 轉送本機房 ArcSight（5.4，先備份；-n 只列會改什麼）"
                echo "      $0 --fix-item <dns|firewall|selinux|sysacct PROD|mail|snmp-public|telnet>   單獨做一項自動設定（1.3／1.8／1.17／1.21／3.4／3.5，各自先備份）"
+               echo "      $0 --fix-item <snmp|satellite|ssh|rootpw PROD|UAT>   v1.6.19：1.10 SNMP community、1.16 Satellite 註冊、3.1 SSH 弱加密、root 密碼（golive_site.conf，值不顯示）"
+               echo "      $0 --fix-item fcb <動作…>   2.8 FCB 逐項（只接受腳本內對照表的動作；-F／選單 A 會自己挑）"
                echo "      $0 --install-edr -e PROD|UAT   只安裝 EDR（同目錄 $EDR_INSTALLER，依機房選群組）"
                echo "      $0 --sitecheck-json   主機概況 JSON 印到 stdout（給 Ansible／WEBITv3；不需要 golive_site.conf）"
+               echo "      $0 --root-pw-state    只讀：root 密碼是不是還是 golive 設的（set_by_golive／changed_since／unknown；unknown 請當已交 PAM）"
                echo "      加 -t 工單號 ＝正式報告（檔名、報告上都有工單號，結尾印雜湊值貼回工單）；沒工單＝測試報告，加 -m \"備註\"（不加會問）"
                echo "      加 -r 需求單.txt 檢查需求單指定軟體（一行一筆：套件名 [最低版本] 或 path:/絕對路徑）"
                echo "      加 -e PROD 或 -e UAT 指定正式／測試機（不加會問）；測試機 WhatsUp 不需要、ArcSight 沒設只算 WARN，$SYS_ACCOUNT 可 sudo"

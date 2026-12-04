@@ -1,14 +1,19 @@
 #!/bin/bash
 # =============================================================================
-# LINUX_init_menu_v1.4.3.sh  2026-12-03
+# LINUX_init_menu_v1.4.4.sh  2026-12-04
 # 新機初始化選單（一問一答）：
 #   1) 設定 IP（nmcli）   2) 設定 hostname   3) 建 VG / LV（呼叫 LINUX_init_vgcreate_v*.sh）
 #   4) 上線前檢查（golive_check_linux_v*.sh） 5) 看目前狀態   6) 設定（臨時安裝帳號、指令紀錄、syslog 轉送 ArcSight、安裝防毒、安裝 EDR）
-#   A) 全部做完、不問任何問題（建臨時帳號→裝防毒→檢查→自動設定→裝 EDR→再檢查出報告；缺資料就跳過，列在報告最上面）  0) 離開
+#   A) 全部做完（只在開頭問一次主機名，已正確就不問）：建臨時帳號→裝防毒→檢查→自動設定→裝 EDR→再檢查出報告→印雜湊值→自動重開機；缺資料就跳過，列在報告最上面
+#   B) 同 A，但做完不重開機   0) 離開
 # 每一步都有預設值；變更前先列出要執行的指令，輸入 y 才做；紀錄寫 /var/log/LINUX_init_menu.log
-# 用法：sudo bash LINUX_init_menu_v1.4.3.sh
+# 用法：sudo bash LINUX_init_menu_v1.4.4.sh            （加 --no-reboot：A 做完也不重開機，同 B）
 # 注意：改 IP 會讓用舊 IP 連進來的 SSH 斷線，建議在 vCenter 主控台（Web Console）做。
 # 只支援 NetworkManager 管理的一般乙太網卡（VM 單一 vmxnet3；VLAN 在 vSphere 埠群組做）。
+# v1.4.4 2026-12-04：目標「除了 IP，按 A 全部搞定」（使用者 12-04 定）：①A 開頭問一次主機名（已正確就不問：格式對、不是 localhost／範本名、測試機以 t 結尾、正式機不像測試機）
+#                  ②最後自動重開機（SELinux、核心模組要重開才完全生效）：重開前印報告位置與 SHA-256，倒數 15 秒可輸入 n 取消；B 或 --no-reboot＝不重開
+#                  ③主程式 v1.6.19 起 A 還會：寫 SNMP community、Satellite 註冊、SSH 弱加密、root 密碼（golive_site.conf ROOT_PW_PROD／UAT）、FCB 逐項修第一批
+#                  ④主程式中途出錯、沒產出最終報告 → 不重開機
 # v1.4.3 2026-12-03：A 全程零提問（使用者定）：①建 appinstall（golive_site.conf 預設密碼、到期依正式／測試，已存在不動）②防毒沒裝就裝（多支取版號最大）
 #                  ③主程式 -F --auto（自動修正不問、EDR 沒裝直接裝）④缺資料（沒預設密碼、沒防毒 rpm、判斷不出正式／測試、EDR 機房／群組）就跳過，列在報告最上面
 # v1.4.2 2026-12-03：A＝按一次做完：防毒沒裝先問要不要裝（同 6→6），再跑主程式 -F（v1.6.12 起含 /etc/hosts 補行、FCB 可自動項；最後 EDR 沒裝會問）
@@ -667,15 +672,74 @@ av_install() {   # $1＝auto：不問（多支取版號最大、不 y/N）
     say "  提醒：服務在跑不等於已註冊到防毒管理主機，註冊（啟用）照防毒管理者的步驟做"
 }
 
-do_all() {   # A：全程不問。建臨時帳號 → 裝防毒 → 主程式 -F --auto（自動修正＋EDR 直接裝＋再檢查出報告）；缺資料就跳過，寫進報告最上面
-    local f env notes x
+# ---------- A 開頭問主機名（v1.4.4）：看起來已正確就不問 ----------
+hn_looks_ok() {   # $1 主機名 $2 PROD|UAT|空 → 0＝看起來已正確
+    local h=${1,,} s; s=${h%%.*}
+    [[ ${#h} -le 253 && $h =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$ && ! $h =~ ^[0-9.]+$ ]] || return 1
+    case $s in localhost*|*template*|*tmpl*|rhel*|centos*|rocky*|alma*|redhat*|linux*|newvm*|new-*) return 1;; esac
+    [[ $2 == UAT && ${s: -1} != t ]] && return 1      # 測試機主機名要以 T 結尾（主程式 1.2 同規則）
+    [[ $2 == PROD && $s =~ [0-9]t$ ]] && return 1     # 正式機不像測試機
+    [[ $1 =~ [A-Z] ]] && return 1                    # Linux 慣例小寫
+    return 0
+}
+a_hostname() {   # $1＝PROD|UAT|空
+    local cur a i lbl bad; cur=$(hostnamectl --static 2>/dev/null || hostname)
+    if hn_looks_ok "$cur" "$1"; then say "主機名：$cur（看起來正確，不問）"; return 0; fi
+    if [[ ! -t 0 ]]; then note "主機名 $cur 看起來不對，但沒有終端機可以問，沒改"; return 0; fi
+    say "目前主機名：$cur（$( [[ $1 == UAT ]] && echo "測試機要以 t 結尾；" )看起來還沒設好）"
+    for i in 1 2 3; do
+        IFS= read -r -p "請輸入這台的主機名（小寫，例 secsvr194-007t；直接 Enter＝不改）：" a || a=""
+        a=$(trim "$a"); a=${a,,}
+        [[ -z $a ]] && { note "主機名沒改（$cur），開頭問的時候直接按了 Enter"; return 0; }
+        bad=0
+        [[ ${#a} -le 253 && $a =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$ && ! $a =~ ^[0-9.]+$ ]] || bad=1
+        IFS=. read -ra _l <<<"$a"; for lbl in "${_l[@]}"; do (( ${#lbl} <= 63 )) || bad=1; done
+        (( bad )) && { warn "格式不對：只能用小寫英數與 -（不能開頭或結尾、不能全是數字），每段最多 63 字"; continue; }
+        [[ $1 == UAT && ${a%%.*} != *t ]] && warn "提醒：測試機主機名慣例以 t 結尾（照你打的設，檢查 1.2 會標出來）"
+        if [[ $a == "$cur" ]]; then say "跟目前一樣，不改"; return 0; fi
+        run hostnamectl set-hostname "$a" && { ok "主機名已改成 $a（/etc/hosts 那一行等一下檢查時會自動補）"; return 0; }
+        note "主機名改不成 $a（hostnamectl 失敗，詳見 $LOG）"; return 0
+    done
+    note "主機名沒改（$cur）：連續 3 次格式不對"
+}
+# ---------- A 收尾（v1.4.4）：印報告位置與雜湊值 → 自動重開機（可關） ----------
+a_finish() {   # $1＝主程式寫的結果檔 $2＝noreboot 時不重開 $3＝主程式回傳碼（正常＝自動設定失敗數；不一樣＝中途異常結束，裁判 2026-12-04）
+    local out tgz sums k ff
+    out=$(sed -n 's/^OUT_DIR=//p' "$1" 2>/dev/null | head -n 1); tgz=$(sed -n 's/^TGZ=//p' "$1" 2>/dev/null | head -n 1); sums=$(sed -n 's/^SUMS=//p' "$1" 2>/dev/null | head -n 1)
+    echo; echo -e "${C_B}== 最終報告 ==${C_0}"
+    if [[ -z $out || ! -d $out ]]; then err "主程式沒有產出最終報告（中途出錯或被中斷），為了安全不自動重開機；看上面訊息與 $LOG"; return 1; fi
+    say "報告資料夾：$out"; [[ -n $tgz && -f $tgz ]] && say "整包（下載這個）：$tgz"
+    if [[ -n $sums && -f $sums ]]; then say "雜湊值 SHA-256（$sums）："; sed 's/^/  /' "$sums" | tee -a "$LOG"; fi
+    if [[ $(sed -n 's/^GATED=//p' "$1" 2>/dev/null | head -n 1) == 1 ]]; then say "這次只檢查、沒有改任何設定（root 密碼已被改過或無法確認），不用重開機"; return 0; fi
+    if [[ $2 == noreboot ]]; then say "這次選了「做完不重開機」：SELinux 關閉、核心模組停用等要重開機才完全生效，記得找時間重開"; return 0; fi
+    echo; while read -r -t 0.1 -n 10000 k; do :; done 2>/dev/null   # 清掉前面殘留的按鍵，不讓舊的 Enter 直接觸發重開
+    ff=$(sed -n 's/^FIXFAIL=//p' "$1" 2>/dev/null | head -n 1)
+    if [[ ! $ff =~ ^[0-9]+$ ]] || (( ${3:-0} != ff % 256 )); then   # 主程式回傳碼跟失敗數對不上＝中途被中斷或出錯 → 當作有問題，不自動重開
+        warn "主程式結束狀態不正常（rc=${3:-?}，自動設定失敗數=${ff:-?}），不自動倒數重開"; ff=${ff:-0}; [[ $ff =~ ^[0-9]+$ ]] || ff=0; (( ff > 0 )) || ff=1
+    fi
+    if [[ $ff =~ ^[0-9]+$ ]] && (( ff > 0 )); then   # 有自動設定失敗：不倒數，一定要人確認（避免 SSH／網路設定壞掉時重開後連不回來）
+        warn "★ 有 $ff 項自動設定失敗（看報告最上面）。重開機前請先確認不會連不回來"
+        printf '要現在重開機嗎？輸入 y 再按 Enter 才會重開（其他＝不重開）：'; k=""; IFS= read -r k || true; k=$(trim "$k")
+        if [[ $k != y && $k != Y ]]; then say "沒有重開機，處理完失敗項目後記得自己重開（reboot）"; return 0; fi
+    else
+        warn "★ 15 秒後自動重開機（SELinux 關閉、核心模組停用要重開才完全生效）；SSH 會斷線，約 2～3 分鐘後重連"
+        say "  要取消：輸入任何字再按 Enter；要馬上重開：直接按 Enter"
+        k=""; IFS= read -r -t 15 k || true; k=$(trim "$k")
+        if [[ -n $k ]]; then say "已取消重開機，記得之後自己重開（reboot）"; return 0; fi
+    fi
+    say "重開機（$(date '+%F %T')）"; sync; systemctl reboot
+}
+
+do_all() {   # A：只在開頭問一次主機名。建臨時帳號 → 裝防毒 → 主程式 -F --auto（自動修正＋EDR 直接裝＋再檢查出報告）→ 印雜湊值 → 重開機；缺資料就跳過，寫進報告最上面
+    local f env notes x res mode=${1:-}
     f=$(sub_find golive_check_linux) || return 1
     notes=$(umask 077; mktemp /tmp/golive_A_XXXXXX) || { err "建不了暫存檔"; return 1; }
-    GL_A_TMP=$notes
-    trap 'rm -f "$GL_A_TMP"; unset -f note; trap - RETURN INT TERM' RETURN   # 不管怎麼離開都清掉暫存檔
-    trap 'rm -f "$GL_A_TMP"; echo; exit 130' INT TERM
+    res=$(umask 077; mktemp /tmp/golive_A_res_XXXXXX) || { rm -f "$notes"; err "建不了暫存檔"; return 1; }
+    GL_A_TMP=$notes; GL_A_RES=$res
+    trap 'rm -f "$GL_A_TMP" "$GL_A_RES"; unset -f note; trap - RETURN INT TERM' RETURN   # 不管怎麼離開都清掉暫存檔
+    trap 'rm -f "$GL_A_TMP" "$GL_A_RES"; echo; exit 130' INT TERM
     note() { printf '%s\n' "$1" >> "$GL_A_TMP"; warn "$1"; }
-    echo; echo -e "${C_B}== A 全部做完（不會問任何問題）==${C_0}"
+    echo; echo -e "${C_B}== $( [[ $mode == noreboot ]] && echo "B 全部做完（不重開機）" || echo "A 全部做完（最後自動重開機）" )：只會在開頭問一次主機名 ==${C_0}"
     local perr prc=0; perr=$(mktemp /tmp/golive_A_err_XXXXXX) || perr=/dev/null
     env=$(bash "$f" --print-env 2>"$perr" </dev/null); prc=$?; env=$(tail -n 1 <<<"$env")
     x=$( [[ -s $perr ]] && tr -d '\000-\010\013-\037\177' < "$perr" | tail -n 3 | paste -sd' ' - ); [[ $perr != /dev/null ]] && rm -f "$perr"
@@ -687,6 +751,15 @@ do_all() {   # A：全程不問。建臨時帳號 → 裝防毒 → 主程式 -F
            elif (( prc != 0 )); then note "判斷正式／測試時主程式出錯（rc=$prc：${x:-原因見 $LOG}；可能是 golive_site.conf 語法或權限問題）：臨時帳號、EDR 沒做；檢查以正式機（最嚴）標準"
            else note "正式／測試判斷不出來（golive_site.conf 的 GOLIVE_ENV、SITE_MAP 第三欄都沒有）：臨時帳號、EDR 沒做；檢查以正式機（最嚴）標準"; fi ;;
     esac
+    local rps gated=""   # 老賈 12-04：root 已被別人改過（可能已交 PAM）或紀錄檔壞掉 → 什麼都不改，只檢查出報告、不重開
+    rps=$(bash "$f" --root-pw-state 2>/dev/null </dev/null | tail -n 1)
+    if [[ $rps != "set_by_golive mark=1 "* && $rps != "unknown mark=0 "* ]]; then   # 白名單：查不出來（空白、主程式出錯）一律當已回收
+        [[ -n $rps ]] || rps="x y 查不出 root 密碼狀態（主程式 --root-pw-state 沒有回應），當作已回收"
+        gated=1; warn "root 密碼狀態：${rps#* * }"; warn "→ 這台不做任何自動設定（不改主機名、不建臨時帳號、不裝防毒／EDR），只檢查出報告、不重開機"
+    fi
+    if [[ -z $gated ]]; then
+    echo; echo -e "${C_B}== 0/3 主機名 ==${C_0}"
+    a_hostname "$env"
     echo; echo -e "${C_B}== 1/3 臨時安裝帳號 $TA ==${C_0}"
     if [[ -n $env ]]; then
         TA_RES=""; ta_auto "$env"; case $TA_RES in "（資訊）"*) say "$TA_RES";; *) note "$TA_RES";; esac
@@ -694,9 +767,10 @@ do_all() {   # A：全程不問。建臨時帳號 → 裝防毒 → 主程式 -F
     echo; echo -e "${C_B}== 2/3 防毒 ==${C_0}"
     if rpm -q ds_agent >/dev/null 2>&1; then say "防毒已安裝：$(rpm -q ds_agent)，不重裝"
     else LAST_ERR=""; av_install auto || note "防毒沒裝：${LAST_ERR:-原因見 $LOG}"; fi
-    echo; echo -e "${C_B}== 3/3 檢查 → 自動修正 → EDR → 再檢查出報告 ==${C_0}"
-    local rc=0
-    GL_A_NOTES=$notes GL_A_NOENV=$( [[ -z $env ]] && echo 1 ) run_sub golive_check_linux -F --auto -e "${env:-PROD}" -m "選單 A 自動執行" </dev/null || rc=$?
+    fi
+    echo; echo -e "${C_B}== 3/3 $( [[ -n $gated ]] && echo "只檢查出報告（不自動修正）" || echo "檢查 → 自動修正 → EDR → 再檢查出報告" ) ==${C_0}"
+    local rc=0; GL_A_RESULT=$res GL_A_NOTES=$notes GL_A_NOENV=$( [[ -z $env ]] && echo 1 ) run_sub golive_check_linux -F --auto -e "${env:-PROD}" -m "選單 A 自動執行" </dev/null || rc=$?
+    a_finish "$res" "$mode" "${rc:-0}"
     return $rc
 }
 
@@ -750,8 +824,9 @@ main() {
         echo "  4) 上線前檢查"
         echo "  5) 看目前狀態"
         echo "  6) 設定（臨時安裝帳號 $TA、指令紀錄、syslog 轉送 ArcSight、安裝防毒、安裝 EDR）"
-        echo "  A) 全部做完、不問任何問題：建臨時帳號 → 裝防毒 → 檢查＋自動修正 → 裝 EDR → 出報告（不含 1～3）"
-        echo "     ${C_Y}★ 按下去就會改這台的設定，請先做 VM snapshot${C_0}；缺資料的項目會跳過，列在報告最上面"
+        echo "  A) 全部做完（只在開頭問一次主機名）：建臨時帳號 → 裝防毒 → 檢查＋自動設定 → 裝 EDR → 出報告 → $( (( A_NOREBOOT )) && echo "不重開機（--no-reboot）" || echo "自動重開機" )"
+        echo "     ${C_Y}★ 按下去就會改這台的設定（含 root 密碼、SSH、SNMP、Satellite 註冊），請先做 VM snapshot${C_0}；缺資料的項目會跳過，列在報告最上面"
+        echo "  B) 同 A，但做完不重開機"
         echo "  0) 離開"
         local c; IFS= read -r -p "請選擇：" c || { echo; break; }
         case $(trim "$c") in
@@ -761,12 +836,17 @@ main() {
             4) run_sub golive_check_linux; pause;;
             5) show_status; pause;;
             6) settings_menu;;
-            a|A) do_all; pause;;
+            a|A) if (( A_NOREBOOT )); then do_all noreboot; else do_all; fi; pause;;
+            b|B) do_all noreboot; pause;;
             0|q|Q) break;;
-            *) echo "請輸入 0～6 或 A";;
+            *) echo "請輸入 0～6、A 或 B";;
         esac
     done
     echo "結束。紀錄檔：$LOG"
 }
 
-if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi
+A_NOREBOOT=0
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    for _a in "$@"; do case $_a in --no-reboot) A_NOREBOOT=1;; *) echo "未知參數 $_a（只接受 --no-reboot）"; exit 1;; esac; done
+    main
+fi

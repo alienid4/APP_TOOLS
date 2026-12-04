@@ -32,7 +32,9 @@ SITE_MAP=(
 
 # ---- 其他內部值 ---------------------------------------------------------
 SMTP_SERVER="<填入>"          # 1.21  postfix relayhost（OneNote MAIL SERVER 頁）
-SNMP_COMMUNITY="<填入>"       # 1.10  SNMP rocommunity（SOP STEP 11）
+SNMP_COMMUNITY="<填入>"       # 1.10  SNMP rocommunity（SOP STEP 11）；v1.6.19 選單 A 會自動寫入，本檔要 chmod 600 才會用
+ROOT_PW_PROD="<填入>"         # v1.6.19 選單 A：正式機 root 密碼（明碼，不顯示、不進報告）；本檔要 root 擁有、chmod 600，否則跳過
+ROOT_PW_UAT="<填入>"          # v1.6.19 選單 A：測試機 root 密碼；判斷不出正式／測試時不改
 # CMDLOG_KEEP_DAYS="180"         # 2.2  每個人的指令紀錄 /var/log/cmdlog 本機保留天數（1～3650；預設 180【推論，待確認】；正式機另轉 ArcSight）
 # CMDLOG_FACILITY="local6"       # 2.2  指令紀錄用的 syslog facility（local0～7；local6 已被別的程式用才換）
 TEMP_ACCT_DEFAULT_PASS="<填入>"   # LINUX_init_menu 6) 臨時安裝帳號 appinstall 的預設密碼（建好會強制首登改）；留 <填入> 或刪掉＝現場自己輸入。本檔不可進 git
@@ -57,12 +59,14 @@ AV_PKG="ds_agent"            # 1.12  防毒套件名（rpm -q）＝服務名；0
 
 # ============================================================
 # 網段表 xlsx → SITE_MAP 轉檔方式（到公司電腦上做，結果貼回上方 SITE_MAP=( … )）
-#   1. 開網段配置表 xlsx，留「網段(CIDR)」「機房」兩欄（另可留「正式/測試」「用途」當註解）。
-#   2. 另存成 CSV（UTF-8），例 sitemap.csv，欄位順序：CIDR,機房,用途
+#   1. 開網段配置表 xlsx，留「網段(CIDR)」「機房」「正式/測試」「用途」四欄。
+#      ★ 第三欄正式/測試一定要帶：選單 A 靠它判斷這台是正式機或測試機（決定要不要建臨時帳號、裝 EDR、用哪組 root 密碼）。
+#   2. 另存成 CSV（UTF-8），例 sitemap.csv，欄位順序：CIDR,機房,正式/測試,用途
 #   3. 在有 Python 的電腦跑（Windows 用 py，Linux 用 python3）：
-#        py -c "import csv;[print(f'    \"{r[0].strip()}|{r[1].strip()}\"   # {r[2].strip() if len(r)>2 else \"\"}') for r in csv.reader(open('sitemap.csv',encoding='utf-8-sig')) if r and '/' in r[0]]"
-#      或 Linux：awk -F, '{sub(/\r$/,"")} NR>1 && $1 ~ /\// {gsub(/"/,"");printf "    \"%s|%s\"   # %s\n",$1,$2,$3}' sitemap.csv
-#   4. 輸出整段貼到 SITE_MAP=( 和 ) 中間。機房名稱要跟 SITE_DNS_SETS 第一欄一字不差，
+#        py -c "import csv;[print(f'    \"{r[0].strip()}|{r[1].strip()}|{r[2].strip()}\"   # {r[3].strip() if len(r)>3 else \"\"}') for r in csv.reader(open('sitemap.csv',encoding='utf-8-sig')) if r and '/' in r[0]]"
+#      或 Linux：awk -F, '{sub(/\r$/,"")} NR>1 && $1 ~ /\// {gsub(/"/,"");printf "    \"%s|%s|%s\"   # %s\n",$1,$2,$3,$4}' sitemap.csv
+#   4. 單台例外（測試機放在正式網段等）：另加一行 /32，例 "x.x.x.63/32|<機房>|測試"，最長相符會蓋過網段。
+#   5. 輸出整段貼到 SITE_MAP=( 和 ) 中間。機房名稱要跟 SITE_DNS_SETS 第一欄一字不差，
 #      不在 SITE_DNS_SETS 的機房只會報「機房未知」（DNS 改判屬哪一地）。
 # ============================================================
 
