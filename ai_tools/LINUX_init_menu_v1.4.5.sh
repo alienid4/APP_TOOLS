@@ -1,15 +1,26 @@
 #!/bin/bash
+# v1.4.5：用 sh 執行時（RHEL 的 sh＝bash 的 posix 模式，不支援 <( )；Ubuntu 的 sh＝dash）→ 自動改用 bash 重跑。
+#   要放在第一個函式之前：bash 一次讀一個完整指令就執行，這段先 exec 走，後面的 <( ) 不會被 posix 模式解析到。
+if [ -z "${BASH_VERSION:-}" ] || case ":${SHELLOPTS:-}:" in *:posix:*) true;; *) false;; esac; then
+    if [ -z "${GL_BASH_REEXEC:-}" ] && [ -f "$0" ] && command -v bash >/dev/null 2>&1; then
+        GL_BASH_REEXEC=1; export GL_BASH_REEXEC; unset POSIXLY_CORRECT
+        exec bash "$0" "$@"
+    fi
+    echo "請用 bash 執行：sudo bash $0" >&2; exit 2
+fi
+unset GL_BASH_REEXEC
 # =============================================================================
-# LINUX_init_menu_v1.4.4.sh  2026-12-04
+# LINUX_init_menu_v1.4.5.sh  2026-12-04
 # 新機初始化選單（一問一答）：
 #   1) 設定 IP（nmcli）   2) 設定 hostname   3) 建 VG / LV（呼叫 LINUX_init_vgcreate_v*.sh）
 #   4) 上線前檢查（golive_check_linux_v*.sh） 5) 看目前狀態   6) 設定（臨時安裝帳號、指令紀錄、syslog 轉送 ArcSight、安裝防毒、安裝 EDR）
 #   A) 全部做完（只在開頭問一次主機名，已正確就不問）：建臨時帳號→裝防毒→檢查→自動設定→裝 EDR→再檢查出報告→印雜湊值→自動重開機；缺資料就跳過，列在報告最上面
 #   B) 同 A，但做完不重開機   0) 離開
 # 每一步都有預設值；變更前先列出要執行的指令，輸入 y 才做；紀錄寫 /var/log/LINUX_init_menu.log
-# 用法：sudo bash LINUX_init_menu_v1.4.4.sh            （加 --no-reboot：A 做完也不重開機，同 B）
+# 用法：sudo bash LINUX_init_menu_v1.4.5.sh            （加 --no-reboot：A 做完也不重開機，同 B）
 # 注意：改 IP 會讓用舊 IP 連進來的 SSH 斷線，建議在 vCenter 主控台（Web Console）做。
 # 只支援 NetworkManager 管理的一般乙太網卡（VM 單一 vmxnet3；VLAN 在 vSphere 埠群組做）。
+# v1.4.5 2026-12-04：用 sh 執行（007T 實測 sh LINUX_init_menu 第 100 行 <( ) 語法錯誤：RHEL 的 sh＝bash posix 模式）→ 最前面自動改用 bash 重跑
 # v1.4.4 2026-12-04：目標「除了 IP，按 A 全部搞定」（使用者 12-04 定）：①A 開頭問一次主機名（已正確就不問：格式對、不是 localhost／範本名、測試機以 t 結尾、正式機不像測試機）
 #                  ②最後自動重開機（SELinux、核心模組要重開才完全生效）：重開前印報告位置與 SHA-256，倒數 15 秒可輸入 n 取消；B 或 --no-reboot＝不重開
 #                  ③主程式 v1.6.19 起 A 還會：寫 SNMP community、Satellite 註冊、SSH 弱加密、root 密碼（golive_site.conf ROOT_PW_PROD／UAT）、FCB 逐項修第一批

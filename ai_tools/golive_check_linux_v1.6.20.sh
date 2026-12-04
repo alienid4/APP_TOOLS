@@ -1,6 +1,17 @@
 #!/bin/bash
+# v1.6.20：用 sh 執行時（RHEL 的 sh＝bash 的 posix 模式，不支援 <( )；Ubuntu 的 sh＝dash）→ 自動改用 bash 重跑。
+#   要放在第一個函式之前：bash 一次讀一個完整指令就執行，這段先 exec 走，後面的 <( ) 不會被 posix 模式解析到。
+if [ -z "${BASH_VERSION:-}" ] || case ":${SHELLOPTS:-}:" in *:posix:*) true;; *) false;; esac; then
+    if [ -z "${GL_BASH_REEXEC:-}" ] && [ -f "$0" ] && command -v bash >/dev/null 2>&1; then
+        GL_BASH_REEXEC=1; export GL_BASH_REEXEC; unset POSIXLY_CORRECT
+        exec bash "$0" "$@"
+    fi
+    echo "請用 bash 執行：sudo bash $0" >&2; exit 2
+fi
+unset GL_BASH_REEXEC
 # ============================================================
-# 伺服器上線前檢查 v1.6.19（測試版）
+# 伺服器上線前檢查 v1.6.20（測試版）
+#   v1.6.20 2026-12-04：用 sh 執行（RHEL 的 sh＝bash posix 模式，不支援 <( )）→ 最前面自動改用 bash 重跑（007T 實測選單踩到）
 #   v1.6.19 2026-12-04：目標「除了 IP，選單 A 全部搞定」（使用者 12-04 定）——-F／選單 A 再多自動設定（各自先備份、驗證失敗還原）：
 #                      1.10 SNMP：沒裝就裝、註解 public、寫入 golive_site.conf 的 community（值不進任何報告／log）、啟動 snmpd（--fix-item snmp）
 #                      1.16 Satellite：/opt/register_satellite*.tgz 解開跑 register_satellite.sh，輸出只寫 root 600 的 log（內含 token，不進報告）；找不到 tgz＝跳過寫報告
@@ -95,7 +106,7 @@
 # ============================================================
 
 # 不用 set -o pipefail：本腳本大量 `cmd | grep -q`，pipefail 會因 SIGPIPE 間歇誤判（v1.2 拿掉）
-GL_VER="1.6.19"                     # 版號（標題、報告都用這個）
+GL_VER="1.6.20"                     # 版號（標題、報告都用這個）
 umask 077
 if [[ $EUID -ne 0 ]]; then echo "請用 root 執行"; exit 1; fi
 
