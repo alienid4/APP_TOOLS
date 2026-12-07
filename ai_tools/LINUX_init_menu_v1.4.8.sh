@@ -10,16 +10,27 @@ if [ -z "${BASH_VERSION:-}" ] || case ":${SHELLOPTS:-}:" in *:posix:*) true;; *)
 fi
 unset GL_BASH_REEXEC
 # =============================================================================
-# LINUX_init_menu_v1.4.7.sh  2026-12-04
+# LINUX_init_menu_v1.4.8.sh  2026-12-07
 # 新機初始化選單（一問一答）：
 #   1) 設定 IP（nmcli）   2) 設定 hostname   3) 建 VG / LV（呼叫 LINUX_init_vgcreate_v*.sh）
 #   4) 上線前檢查（golive_check_linux_v*.sh） 5) 看目前狀態   6) 設定（臨時安裝帳號、指令紀錄、syslog 轉送 ArcSight、安裝防毒、安裝 EDR）
 #   A) 全部做完（只在開頭問一次主機名，已正確就不問）：建臨時帳號→Satellite 註冊→裝防毒→檢查→自動設定→裝 EDR→再檢查出報告→印雜湊值→自動重開機；缺資料就跳過，列在報告最上面
 #   B) 同 A，但做完不重開機   0) 離開
 # 每一步都有預設值；變更前先列出要執行的指令，輸入 y 才做；紀錄寫 /var/log/LINUX_init_menu.log
-# 用法：sudo bash LINUX_init_menu_v1.4.7.sh            （加 --no-reboot：A 做完也不重開機，同 B）
+# 用法：sudo bash LINUX_init_menu_v1.4.8.sh            （加 --no-reboot：A 做完也不重開機，同 B）
+#       sudo bash LINUX_init_menu_v1.4.8.sh --api (-t 工單號 | -m "備註") [--hostname 主機名] [--no-edr] [--no-reboot] [--run-id 編號]
+#            ＝給 WEBITv3 呼叫的不互動 A：完全不問；結果寫 /var/lib/golive/last_result.env（重開機前就寫好）；stdout 最後一行 GOLIVE_RESULT_FILE=<路徑>
+#            結束碼：0 報告出了、自動設定全過（沒加 --no-reboot 就排 1 分鐘後重開）／10 報告出了、有自動設定失敗（不重開）
+#                    11 root 已被改過或查不出（只檢查、不改、不重開）／12 已有一個 A 在跑或已排重開／13 報告出了、設定全過，但排重開機失敗（要手動重開）／20 沒產出報告、異常或被中斷（不重開）／2 參數錯／1 不是 root
+#       sudo bash LINUX_init_menu_v1.4.8.sh --last-result   印上一次 A 的結果檔（重開機後取結果用；沒有＝結束碼 3）
 # 注意：改 IP 會讓用舊 IP 連進來的 SSH 斷線，建議在 vCenter 主控台（Web Console）做。
 # 只支援 NetworkManager 管理的一般乙太網卡（VM 單一 vmxnet3；VLAN 在 vSphere 埠群組做）。
+# v1.4.8 2026-12-07（007T）：A／B 整段畫面另存 /var/log/golive_A_<時間>_*.log（root 600、留 20 份、--api 不存），重開機前收好再 sync（原本外面包 script 不加 -f，重開時尾巴會掉）
+# v1.4.8 2026-12-07：給 WEBITv3 呼叫（NB-Q6）：--api 不互動 A（工單號／備註、主機名、不裝 EDR、不重開機都用參數帶）；結果檔固定 /var/lib/golive/last_result.env
+#                  （開始就寫 STATUS=running，結束寫 STATUS=done＋報告位置、雜湊、結論 VERDICT、root 狀態、BOOT_ID、是否排了重開），--last-result 讀回；
+#                  --api 有自動設定失敗、root 已回收、沒產出報告、結果檔寫不進去都不重開；要重開用 shutdown -r +1（先排成才寫 scheduled）；
+#                  A／B／--api 同時只能跑一個（pid 檔鎖；已排重開也擋）；SSH 斷線不中斷（忽略 HUP），被砍也補寫 aborted；主程式欄位只收白名單、加 MAIN_ 前綴
+#                  （Antigravity 檢核 14 點：接受 11、部分接受 3；裁判 3 題判我輸 1：排重開失敗改結束碼 13）
 # v1.4.7 2026-12-04（007T 實測）：裝防毒 rpm 改 dnf --disablerepo='*'（範本光碟來源 file:///mnt/… 啟用沒掛，dnf 讀 metadata 整個失敗），不成功且 rpm -ivh --test 過就改 rpm -ivh；A 偵測「光碟來源啟用但沒掛」列成手動項（不改 repo 檔）
 # v1.4.6 2026-12-04（007T 實測）：①A 先註冊 Satellite（先改 DNS）再裝防毒（原本註冊排在後面，沒套件來源 dnf 裝防毒失敗）②dnf 加逾時（單次 20 秒、整體 10 分鐘），失敗把原因印到畫面 ③golive_site.conf 不是 600：root 擁有就自動 chmod 600，否則大字提示「chmod 600 後重按 A」
 # v1.4.5 2026-12-04：用 sh 執行（007T 實測 sh LINUX_init_menu 第 100 行 <( ) 語法錯誤：RHEL 的 sh＝bash posix 模式）→ 最前面自動改用 bash 重跑
@@ -751,8 +762,14 @@ hn_looks_ok() {   # $1 主機名 $2 PROD|UAT|空 → 0＝看起來已正確
 }
 a_hostname() {   # $1＝PROD|UAT|空
     local cur a i lbl bad; cur=$(hostnamectl --static 2>/dev/null || hostname)
+    if (( API )) && [[ -n $API_HOSTNAME ]]; then   # v1.4.8：WEBITv3 表單帶來的主機名（main 已驗過格式）
+        if [[ $API_HOSTNAME == "$cur" ]]; then say "主機名：$cur（跟表單一樣，不改）"; return 0; fi
+        [[ $1 == UAT && ${API_HOSTNAME%%.*} != *t ]] && warn "提醒：測試機主機名慣例以 t 結尾（照表單設，檢查 1.2 會標出來）"
+        run hostnamectl set-hostname "$API_HOSTNAME" && { ok "主機名已改成 $API_HOSTNAME（表單指定）"; return 0; }
+        A_HN_FAIL=1; note "主機名改不成 $API_HOSTNAME（hostnamectl 失敗，詳見 $LOG）"; return 0
+    fi
     if hn_looks_ok "$cur" "$1"; then say "主機名：$cur（看起來正確，不問）"; return 0; fi
-    if [[ ! -t 0 ]]; then note "主機名 $cur 看起來不對，但沒有終端機可以問，沒改"; return 0; fi
+    if [[ ! -t 0 ]]; then note "主機名 $cur 看起來不對，但沒有終端機可以問，沒改$( (( API )) && echo "（表單沒填主機名）")"; return 0; fi
     say "目前主機名：$cur（$( [[ $1 == UAT ]] && echo "測試機要以 t 結尾；" )看起來還沒設好）"
     for i in 1 2 3; do
         IFS= read -r -p "請輸入這台的主機名（小寫，例 secsvr194-007t；直接 Enter＝不改）：" a || a=""
@@ -769,42 +786,137 @@ a_hostname() {   # $1＝PROD|UAT|空
     done
     note "主機名沒改（$cur）：連續 3 次格式不對"
 }
+# ---------- v1.4.8：A 的結果檔（給 WEBITv3；重開機前寫好，--last-result 讀回）----------
+RES_DIR=${LIM_RESULT_DIR:-/var/lib/golive}
+RES_FILE=$RES_DIR/last_result.env
+res_dir_ok() {   # 資料夾 root 擁有、不是連結、只有 root 能進；沒有就建
+    [[ $RES_DIR == /* && $RES_DIR != *[[:cntrl:]]* && ! -L $RES_DIR ]] || return 1
+    [[ -d $RES_DIR ]] || ( umask 077; mkdir -p "$RES_DIR" ) 2>/dev/null || return 1
+    [[ $(stat -c %u "$RES_DIR" 2>/dev/null) == 0 ]] || return 1
+    chmod 700 "$RES_DIR" 2>/dev/null || return 1; return 0
+}
+res_clean() { local v=${1//[$'\001'-$'\037'$'\177']/}; printf '%s' "${v:0:300}"; }   # 值只留一行、不含控制字元（用字元切，不切壞中文）
+res_write() {   # $1＝main 主程式結果檔（可空）；其餘＝KEY=VALUE。暫存檔寫好再 mv，不會讀到寫一半的
+    local src=$1 t kv; shift
+    res_dir_ok || { warn "結果檔資料夾 $RES_DIR 不安全或建不起來，這次沒寫結果檔"; return 1; }
+    t=$(umask 077; mktemp "$RES_DIR/.last_result.XXXXXX") || return 1
+    local k v seen=" " line
+    {
+        if [[ -n $src && -f $src && ! -L $src ]]; then   # 主程式的欄位：只收白名單、同名只取第一筆，放前面；選單自己的欄位放最後
+            while IFS= read -r line; do
+                k=${line%%=*}; v=${line#*=}
+                [[ " $RES_MAIN_KEYS " == *" $k "* && $seen != *" $k "* ]] || continue
+                seen+="$k "; echo "MAIN_$k=$(res_clean "$v")"
+            done < <(head -n 60 "$src")
+        fi
+        echo "RESULT_SCHEMA=1"
+        echo "MENU_VER=1.4.8"
+        echo "RUN_ID=$(res_clean "$API_RUN_ID")"
+        echo "MODE=$(res_clean "$A_MODE")"
+        echo "STARTED=$A_STARTED"
+        for kv in "$@"; do echo "${kv%%=*}=$(res_clean "${kv#*=}")"; done
+    } > "$t" && mv -f "$t" "$RES_FILE" || { rm -f "$t"; return 1; }
+    sync "$RES_FILE" 2>/dev/null || sync
+    [[ " $* " == *" STATUS=done "* ]] && RES_DONE=1
+    return 0
+}
+RES_MAIN_KEYS="OUT_DIR TGZ SUMS FAIL FIXFAIL GATED GL_VER VERDICT WARN INFO PASS NA SOP_FAIL SOP_WARN SOP_NOTRUN REQ_FAIL REQ_WARN ENV ENV_GUESSED ROOT_PW_STATE TICKET HOST MANUAL A_NOTES"
+a_lock() {   # 同一台同時只能跑一個 A／B／--api（v1.4.8）。用 pid 檔，不用 flock：flock 的 fd 會被 A 裡啟動的常駐程式繼承，鎖永遠放不掉
+    local pf=$RES_DIR/run.pid op ob bid i
+    bid=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+    if [[ -e ${LIM_SHUTDOWN_FLAG:-/run/systemd/shutdown/scheduled} ]]; then LAST_ERR="這台已經排了重開機（上一次 A 剛做完），等開機後再執行"; return 1; fi
+    for i in 1 2; do
+        if ( set -o noclobber; echo "$$ $bid" > "$pf" ) 2>/dev/null; then A_LOCKED=1; return 0; fi
+        read -r op ob < "$pf" 2>/dev/null
+        if [[ $ob == "$bid" && $op =~ ^[0-9]+$ ]] && kill -0 "$op" 2>/dev/null && tr '\0' ' ' < /proc/$op/cmdline 2>/dev/null | grep -q LINUX_init_menu; then
+            LAST_ERR="已經有一個 A 在這台執行中（pid $op）"; return 1; fi
+        rm -f "$pf"   # 上一次沒清掉（重開機、被砍）＝過期，刪掉再試一次
+    done
+    LAST_ERR="拿不到執行鎖 $pf"; return 1
+}
+a_unlock() { (( A_LOCKED )) && rm -f "$RES_DIR/run.pid"; A_LOCKED=0; }
 # ---------- A 收尾（v1.4.4）：印報告位置與雜湊值 → 自動重開機（可關） ----------
 a_finish() {   # $1＝主程式寫的結果檔 $2＝noreboot 時不重開 $3＝主程式回傳碼（正常＝自動設定失敗數；不一樣＝中途異常結束，裁判 2026-12-04）
     local out tgz sums k ff
     out=$(sed -n 's/^OUT_DIR=//p' "$1" 2>/dev/null | head -n 1); tgz=$(sed -n 's/^TGZ=//p' "$1" 2>/dev/null | head -n 1); sums=$(sed -n 's/^SUMS=//p' "$1" 2>/dev/null | head -n 1)
     echo; echo -e "${C_B}== 最終報告 ==${C_0}"
-    if [[ -z $out || ! -d $out ]]; then err "主程式沒有產出最終報告（中途出錯或被中斷），為了安全不自動重開機；看上面訊息與 $LOG"; return 1; fi
+    local bid; bid=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+    if [[ -z $out || ! -d $out ]]; then err "主程式沒有產出最終報告（中途出錯或被中斷），為了安全不自動重開機；看上面訊息與 $LOG"
+        res_write "$1" STATUS=done EXIT=20 REBOOT=no REBOOT_REASON=no_report FINISHED="$(date '+%FT%T%z')" BOOT_ID="$bid" MAIN_RC="${3:-}"; A_EXIT=20; return 1; fi
     say "報告資料夾：$out"; [[ -n $tgz && -f $tgz ]] && say "整包（下載這個）：$tgz"
     if [[ -n $sums && -f $sums ]]; then say "雜湊值 SHA-256（$sums）："; sed 's/^/  /' "$sums" | tee -a "$LOG"; fi
-    if [[ $(sed -n 's/^GATED=//p' "$1" 2>/dev/null | head -n 1) == 1 ]]; then say "這次只檢查、沒有改任何設定（root 密碼已被改過或無法確認），不用重開機"; return 0; fi
-    if [[ $2 == noreboot ]]; then say "這次選了「做完不重開機」：SELinux 關閉、核心模組停用等要重開機才完全生效，記得找時間重開"; return 0; fi
-    echo; while read -r -t 0.1 -n 10000 k; do :; done 2>/dev/null   # 清掉前面殘留的按鍵，不讓舊的 Enter 直接觸發重開
+    local rs=(STATUS=done FINISHED="$(date '+%FT%T%z')" BOOT_ID="$bid" MAIN_RC="${3:-}" TGZ_SHA256="$( [[ -n $tgz && -f $tgz ]] && sha256sum -- "$tgz" 2>/dev/null | cut -c1-64)")
+    if [[ $(sed -n 's/^GATED=//p' "$1" 2>/dev/null | head -n 1) == 1 ]]; then say "這次只檢查、沒有改任何設定（root 密碼已被改過或無法確認），不用重開機"
+        res_write "$1" "${rs[@]}" EXIT=11 REBOOT=no REBOOT_REASON=gated && A_EXIT=11 || A_EXIT=20; return 0; fi
     ff=$(sed -n 's/^FIXFAIL=//p' "$1" 2>/dev/null | head -n 1)
-    if [[ ! $ff =~ ^[0-9]+$ ]] || (( ${3:-0} != ff % 256 )); then   # 主程式回傳碼跟失敗數對不上＝中途被中斷或出錯 → 當作有問題，不自動重開
+    local abn=0; if [[ ! $ff =~ ^[0-9]+$ ]] || (( ${3:-0} != ff % 256 )); then abn=1; fi
+    if (( API )); then   # v1.4.8：不問。有失敗／異常／--no-reboot／結果檔寫不進去就不重開；要重開排 1 分鐘後，先讓呼叫端收完輸出
+        (( A_HN_FAIL )) && ff=$(( ${ff:-0} + 1 ))   # 表單指定的主機名改不成，算一項自動設定失敗
+        local th; th=${rs[4]#TGZ_SHA256=}
+        if (( abn )); then warn "主程式結束狀態不正常（rc=${3:-?}，自動設定失敗數=${ff:-?}），不重開機"; res_write "$1" "${rs[@]}" EXIT=20 REBOOT=no REBOOT_REASON=abnormal; A_EXIT=20; return 0; fi
+        if [[ -z $tgz || ! -f $tgz || -L $tgz || ! $th =~ ^[0-9a-f]{64}$ ]]; then warn "報告整包或雜湊值沒產生，不重開機"; res_write "$1" "${rs[@]}" EXIT=20 REBOOT=no REBOOT_REASON=no_package; A_EXIT=20; return 0; fi
+        if (( ff > 0 )); then warn "有 $ff 項自動設定失敗（看報告最上面），不重開機"; res_write "$1" "${rs[@]}" EXIT=10 REBOOT=no REBOOT_REASON=fix_failed && A_EXIT=10 || A_EXIT=20; return 0; fi
+        if [[ $2 == noreboot ]]; then say "指定不重開機（--no-reboot）"; res_write "$1" "${rs[@]}" EXIT=0 REBOOT=no REBOOT_REASON=no_reboot_requested && A_EXIT=0 || A_EXIT=20; return 0; fi
+        if ! shutdown -r +1 "golive 選單 A（WEBITv3）完成，1 分鐘後重開機" >>"$LOG" 2>&1; then   # 先排，排成了才寫 scheduled
+            warn "排重開機失敗（shutdown -r +1），請手動重開"; res_write "$1" "${rs[@]}" EXIT=13 REBOOT=no REBOOT_REASON=schedule_failed && A_EXIT=13 || A_EXIT=20; return 0; fi
+        if res_write "$1" "${rs[@]}" EXIT=0 REBOOT=scheduled REBOOT_REASON=ok REBOOT_AT="$(date -d '+1 min' '+%FT%T%z' 2>/dev/null)"; then
+            say "已排 1 分鐘後重開機（取消：shutdown -c）"; A_EXIT=0
+        else shutdown -c >>"$LOG" 2>&1; warn "結果檔寫不進去，已取消重開機"; A_EXIT=20; fi
+        return 0
+    fi
+    rs+=(EXIT=$( (( abn )) && echo 20 || { (( ff > 0 )) && echo 10 || echo 0; } ))
+    if [[ $2 == noreboot ]]; then res_write "$1" "${rs[@]}" REBOOT=no REBOOT_REASON=no_reboot_requested; say "這次選了「做完不重開機」：SELinux 關閉、核心模組停用等要重開機才完全生效，記得找時間重開"; return 0; fi
+    echo; while read -r -t 0.1 -n 10000 k; do :; done 2>/dev/null   # 清掉前面殘留的按鍵，不讓舊的 Enter 直接觸發重開
+    if (( abn )); then   # 主程式回傳碼跟失敗數對不上＝中途被中斷或出錯 → 當作有問題，不自動重開
         warn "主程式結束狀態不正常（rc=${3:-?}，自動設定失敗數=${ff:-?}），不自動倒數重開"; ff=${ff:-0}; [[ $ff =~ ^[0-9]+$ ]] || ff=0; (( ff > 0 )) || ff=1
     fi
     if [[ $ff =~ ^[0-9]+$ ]] && (( ff > 0 )); then   # 有自動設定失敗：不倒數，一定要人確認（避免 SSH／網路設定壞掉時重開後連不回來）
         warn "★ 有 $ff 項自動設定失敗（看報告最上面）。重開機前請先確認不會連不回來"
         printf '要現在重開機嗎？輸入 y 再按 Enter 才會重開（其他＝不重開）：'; k=""; IFS= read -r k || true; k=$(trim "$k")
-        if [[ $k != y && $k != Y ]]; then say "沒有重開機，處理完失敗項目後記得自己重開（reboot）"; return 0; fi
+        if [[ $k != y && $k != Y ]]; then res_write "$1" "${rs[@]}" REBOOT=no REBOOT_REASON=user_declined; say "沒有重開機，處理完失敗項目後記得自己重開（reboot）"; return 0; fi
     else
         warn "★ 15 秒後自動重開機（SELinux 關閉、核心模組停用要重開才完全生效）；SSH 會斷線，約 2～3 分鐘後重連"
         say "  要取消：輸入任何字再按 Enter；要馬上重開：直接按 Enter"
         k=""; IFS= read -r -t 15 k || true; k=$(trim "$k")
-        if [[ -n $k ]]; then say "已取消重開機，記得之後自己重開（reboot）"; return 0; fi
+        if [[ -n $k ]]; then res_write "$1" "${rs[@]}" REBOOT=no REBOOT_REASON=user_cancelled; say "已取消重開機，記得之後自己重開（reboot）"; return 0; fi
     fi
-    say "重開機（$(date '+%F %T')）"; sync; systemctl reboot
+    res_write "$1" "${rs[@]}" REBOOT=now REBOOT_REASON=ok; a_unlock
+    say "重開機（$(date '+%F %T')）${ALOG:+；完整畫面紀錄 $ALOG}"; a_tee_stop; sync; systemctl reboot
+}
+
+a_tee_start() {   # v1.4.8（007T 12-07）：A／B 整段畫面另存一份紀錄（外面包 script 不加 -f，重開機時尾巴會掉），重開機前收好、sync
+    ALOG=""; [[ -n ${A_TEE_ON:-} ]] && return 0
+    (( API )) && return 0   # --api：呼叫端自己收輸出；不併 stderr、不多一個 tee 行程
+    local f old; f=$(umask 077; mktemp "/var/log/golive_A_$(date +%Y%m%d_%H%M%S)_XXXXXX.log" 2>/dev/null) || return 0   # 建不起來就不記，不影響 A
+    [[ -f $f && ! -L $f && $(stat -c '%u %a' "$f") == "0 600" ]] || { rm -f "$f"; return 0; }
+    for old in $(ls -1t /var/log/golive_A_*.log 2>/dev/null | tail -n +21); do [[ -f $old && ! -L $old ]] && rm -f "$old"; done   # 只留最近 20 份
+    exec {A_FD_OUT}>&1 {A_FD_ERR}>&2; exec > >(exec tee -ia "$f") 2>&1; A_TEE_PID=$!; A_TEE_ON=1; ALOG=$f
+}
+a_tee_stop() {   # 收回畫面輸出、等 tee 寫完（最多 3 秒，還不結束就收掉）、sync
+    [[ -n ${A_TEE_ON:-} ]] || return 0
+    exec 1>&"$A_FD_OUT" 2>&"$A_FD_ERR" {A_FD_OUT}>&- {A_FD_ERR}>&-; A_TEE_ON=""
+    if [[ -n ${A_TEE_PID:-} ]]; then
+        local i; for i in $(seq 1 15); do kill -0 "$A_TEE_PID" 2>/dev/null || break; sleep 0.2; done
+        kill -0 "$A_TEE_PID" 2>/dev/null && kill "$A_TEE_PID" 2>/dev/null   # 有背景程式還接著管線（例如裝套件起的服務）→ 不等它
+        wait "$A_TEE_PID" 2>/dev/null; A_TEE_PID=""
+    fi
+    sync "$ALOG" 2>/dev/null || sync
 }
 
 do_all() {   # A：只在開頭問一次主機名。建臨時帳號 → 裝防毒 → 主程式 -F --auto（自動修正＋EDR 直接裝＋再檢查出報告）→ 印雜湊值 → 重開機；缺資料就跳過，寫進報告最上面
     local f env notes x res mode=${1:-}
-    f=$(sub_find golive_check_linux) || return 1
-    notes=$(umask 077; mktemp /tmp/golive_A_XXXXXX) || { err "建不了暫存檔"; return 1; }
-    res=$(umask 077; mktemp /tmp/golive_A_res_XXXXXX) || { rm -f "$notes"; err "建不了暫存檔"; return 1; }
+    res_dir_ok || { err "結果檔資料夾 $RES_DIR 不安全或建不起來（要 root 擁有、不是連結）"; A_EXIT=20; return 1; }
+    LAST_ERR=""; a_lock || { err "$LAST_ERR"; A_EXIT=12; return 1; }
+    A_STARTED=$(date '+%FT%T%z'); A_MODE=$( (( API )) && echo API || { [[ $mode == noreboot ]] && echo B || echo A; } ); RES_DONE=0; A_HN_FAIL=0
+    if ! res_write "" STATUS=running BOOT_ID="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" PID=$$; then
+        err "寫不進結果檔 $RES_FILE"; if (( API )); then a_unlock; A_EXIT=20; return 1; fi; fi
+    f=$(sub_find golive_check_linux) || { a_unlock; A_EXIT=20; return 1; }
+    notes=$(umask 077; mktemp /tmp/golive_A_XXXXXX) || { err "建不了暫存檔"; a_unlock; return 1; }
+    res=$(umask 077; mktemp /tmp/golive_A_res_XXXXXX) || { rm -f "$notes"; err "建不了暫存檔"; a_unlock; return 1; }
     GL_A_TMP=$notes; GL_A_RES=$res
-    trap 'rm -f "$GL_A_TMP" "$GL_A_RES"; unset -f note; trap - RETURN INT TERM' RETURN   # 不管怎麼離開都清掉暫存檔
-    trap 'rm -f "$GL_A_TMP" "$GL_A_RES"; echo; exit 130' INT TERM
+    a_tee_start; [[ -n $ALOG ]] && say "這次 A 的完整畫面也存在 $ALOG（root 600）"
+    trap 'rm -f "$GL_A_TMP" "$GL_A_RES"; a_unlock; unset -f note; a_tee_stop; trap - RETURN INT TERM' RETURN   # 不管怎麼離開都清掉暫存檔、放掉執行鎖
+    trap 'rm -f "$GL_A_TMP" "$GL_A_RES"; echo; a_tee_stop; exit 130' INT TERM   # --api 由 api_main 的 EXIT trap 補寫結果檔、放鎖
     note() { printf '%s\n' "$1" >> "$GL_A_TMP"; warn "$1"; }
     echo; echo -e "${C_B}== $( [[ $mode == noreboot ]] && echo "B 全部做完（不重開機）" || echo "A 全部做完（最後自動重開機）" )：只會在開頭問一次主機名 ==${C_0}"
     local perr prc=0; perr=$(mktemp /tmp/golive_A_err_XXXXXX) || perr=/dev/null
@@ -845,7 +957,8 @@ do_all() {   # A：只在開頭問一次主機名。建臨時帳號 → 裝防�
     else LAST_ERR=""; av_install auto || note "防毒沒裝：${LAST_ERR:-原因見 $LOG}"; fi
     fi
     echo; echo -e "${C_B}== 4/4 $( [[ -n $gated ]] && echo "只檢查出報告（不自動修正）" || echo "檢查 → 自動修正 → EDR → 再檢查出報告" ) ==${C_0}"
-    local rc=0; GL_SAT_TIMEDOUT=$sat_to GL_A_RESULT=$res GL_A_NOTES=$notes GL_A_NOENV=$( [[ -z $env ]] && echo 1 ) run_sub golive_check_linux -F --auto -e "${env:-PROD}" -m "選單 A 自動執行" </dev/null || rc=$?
+    local TARGS=(-m "選單 A 自動執行"); if [[ -n $API_TICKET ]]; then TARGS=(-t "$API_TICKET"); elif [[ -n $API_NOTE ]]; then TARGS=(-m "$API_NOTE"); fi
+    local rc=0; GL_SAT_TIMEDOUT=$sat_to GL_A_RESULT=$res GL_A_NOTES=$notes GL_A_NOENV=$( [[ -z $env ]] && echo 1 ) GL_A_NOEDR=$( (( API_NOEDR )) && echo 1 ) run_sub golive_check_linux -F --auto -e "${env:-PROD}" "${TARGS[@]}" </dev/null || rc=$?
     a_finish "$res" "$mode" "${rc:-0}"
     return $rc
 }
@@ -921,8 +1034,66 @@ main() {
     echo "結束。紀錄檔：$LOG"
 }
 
-A_NOREBOOT=0
+A_NOREBOOT=0; API=0; API_NOEDR=0; API_TICKET=""; API_NOTE=""; API_HOSTNAME=""; API_RUN_ID=""; A_MODE=""; A_STARTED=""; A_EXIT=""; LAST=0
+A_LOCKED=0; RES_DONE=0; A_HN_FAIL=0
+for _lc in C.UTF-8 C.utf8 en_US.UTF-8 en_US.utf8; do if locale -a 2>/dev/null | grep -qix "$_lc"; then export LC_CTYPE=$_lc; break; fi; done   # 中文備註用字元切，不切壞
+need_val() { (( $1 >= 2 )) && [[ -n $3 && $3 != -* ]] || { echo "參數 $2 後面要接值（不能空白、不能是另一個 - 開頭的參數）" >&2; exit 2; }; }
+api_main() {   # v1.4.8：WEBITv3 呼叫的不互動 A
+    [[ $EUID -eq 0 ]] || { echo "請用 root 執行" >&2; exit 1; }
+    trap '' HUP PIPE   # SSH 斷線不要把 A 砍在一半（呼叫端建議用 systemd-run 或 setsid 起，見規格）
+    umask 077
+    if [[ -L $LOG ]] || { [[ -e $LOG ]] && [[ ! -f $LOG ]]; } || ! touch "$LOG" 2>/dev/null; then LOG=/dev/null; fi
+    umask 022
+    trap 'api_exit' EXIT
+    local m=""; (( A_NOREBOOT )) && m=noreboot
+    do_all $m </dev/null
+    [[ -n $A_EXIT ]] || A_EXIT=20
+    exit "$A_EXIT"
+}
+api_exit() {   # 不管怎麼結束（含被 TERM／INT）：有拿到鎖、結果檔還沒寫完 → 補寫 aborted；放鎖；印結果檔位置
+    local rc=$?
+    [[ -n $A_EXIT ]] || A_EXIT=20
+    if (( A_LOCKED )) && (( ! RES_DONE )); then
+        res_write "" STATUS=done EXIT=20 REBOOT=no REBOOT_REASON=aborted FINISHED="$(date '+%FT%T%z')" BOOT_ID="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" SHELL_RC=$rc
+        A_EXIT=20
+    fi
+    a_unlock
+    echo "GOLIVE_RESULT_FILE=$RES_FILE"
+    exit "$A_EXIT"
+}
+last_result() {
+    [[ $EUID -eq 0 ]] || { echo "請用 root 執行" >&2; exit 1; }
+    if [[ ! -L $RES_DIR && -d $RES_DIR && $(stat -c %u "$RES_DIR") == 0 ]] && (( (8#$(stat -c %a "$RES_DIR") & 8#022) == 0 )) \
+       && [[ -f $RES_FILE && ! -L $RES_FILE && $(stat -c %u "$RES_FILE") == 0 ]] && (( (8#$(stat -c %a "$RES_FILE") & 8#022) == 0 )); then cat "$RES_FILE"; exit 0; fi
+    echo "沒有結果檔 $RES_FILE" >&2; exit 3
+}
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-    for _a in "$@"; do case $_a in --no-reboot) A_NOREBOOT=1;; *) echo "未知參數 $_a（只接受 --no-reboot）"; exit 1;; esac; done
+    while (($#)); do case $1 in
+        --no-reboot) A_NOREBOOT=1; shift;;
+        --api) API=1; shift;;
+        --last-result) LAST=1; shift;;
+        --no-edr) API_NOEDR=1; shift;;
+        -t|--ticket) need_val $# "$1" "${2-}"; API_TICKET=$2; shift 2;;
+        -m|--memo) need_val $# "$1" "${2-}"; API_NOTE=$2; shift 2;;
+        --hostname) need_val $# "$1" "${2-}"; API_HOSTNAME=$2; shift 2;;
+        --run-id) need_val $# "$1" "${2-}"; API_RUN_ID=$2; shift 2;;
+        *) echo "未知參數 $1（--no-reboot、--api、--last-result；--api 另接 -t／-m／--hostname／--no-edr／--run-id）" >&2; exit 2;;
+    esac; done
+    (( LAST )) && last_result
+    if (( API )); then
+        [[ -n $API_TICKET && -n $API_NOTE ]] && { echo "-t 與 -m 只能擇一（正式報告用 -t 工單號；測試報告用 -m 備註）" >&2; exit 2; }
+        [[ -z $API_TICKET || $API_TICKET =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$ ]] || { echo "工單號只能用英數字與 . _ -（英數字開頭），最多 40 字" >&2; exit 2; }
+        API_NOTE=${API_NOTE//[$'\001'-$'\037'$'\177']/}; API_NOTE=${API_NOTE:0:100}
+        [[ -n $API_TICKET || -n ${API_NOTE//[[:space:]]/} ]] || { echo "--api 要帶 -t 工單號（正式報告）或 -m 備註（測試報告）" >&2; exit 2; }
+        [[ $API_RUN_ID =~ ^([A-Za-z0-9][A-Za-z0-9._-]{0,63})?$ ]] || { echo "--run-id 只能用英數字與 . _ -（英數字開頭），最多 64 字" >&2; exit 2; }
+        if [[ -n $API_HOSTNAME ]]; then
+            API_HOSTNAME=${API_HOSTNAME,,}; _bad=0
+            [[ ${#API_HOSTNAME} -le 253 && $API_HOSTNAME =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$ && ! $API_HOSTNAME =~ ^[0-9.]+$ ]] || _bad=1
+            IFS=. read -ra _l <<<"$API_HOSTNAME"; for _x in "${_l[@]}"; do (( ${#_x} <= 63 )) || _bad=1; done
+            (( _bad )) && { echo "主機名格式不對：小寫英數與 -，每段最多 63 字" >&2; exit 2; }
+        fi
+        api_main
+    fi
+    (( API_NOEDR )) || [[ -n $API_TICKET$API_NOTE$API_HOSTNAME$API_RUN_ID ]] && { echo "-t／-m／--hostname／--no-edr／--run-id 只能跟 --api 一起用" >&2; exit 2; }
     main
 fi

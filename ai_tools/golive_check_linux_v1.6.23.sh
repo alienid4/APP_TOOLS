@@ -11,8 +11,15 @@ fi
 unset GL_BASH_REEXEC
 # ============================================================
 # 伺服器上線前檢查 v1.6.21（測試版）
+#   v1.6.23 2026-12-07（007T）：③2.7 沒有 /opt/fcb/fcbrhel.sh 但 /opt 有 fcb*.tgz → -F／選單 A 自己解開（只收 fcb/ 底下、無連結／..／裝置檔、
+#                      tgz 要 root 擁有別人不可寫）、補 /root/cronjob/logs 與 root 排程（--fix-item fcbinst），再接 2.8 FCB 流程（使用者 12-04 定）
+#                      ⑤1.16 報告不再另外直接跑 subscription-manager status（沒逾時，沒註冊時選單 4 停在 1.16 兩分多，007T 12-07）
+#                      ④1.22 EDR 沒填 EDR_PROC／EDR_BIN（公開版）→ 選單 A 列進報告最上面「沒做到」，不再只是一個 WARN
+#   v1.6.23 2026-12-07：給 WEBITv3 呼叫（NB-Q6）：①-F 結果檔多寫 VERDICT（GO／CHECK／NOGO，跟 HTML 大字裁定同規則）、各類計數、ENV、ROOT_PW_STATE、工單號、版號
+#                      ②GL_A_NOEDR=1（選單 --api --no-edr）＝這次不裝 EDR，列報告最上面
 #   v1.6.22 2026-12-04（007T 實測）：指令紀錄設定檔 v3——每次登入跳「-bash: HISTSIZE: readonly variable」（範本 /etc/bashrc 自己也設 HISTSIZE、HISTTIMEFORMAT，
 #                      在我們上鎖之後才讀到）→ 改成「第一次出現提示字元」才把 history 設定蓋回並上鎖；掛勾（PROMPT_COMMAND、PS0、函式）照舊一開始就鎖。
+#                      第一次檢查（輸出收進檔案）改成畫面逐項列出「正在查哪一項」、同一項超過 15 秒每 15 秒印「還在查」（007T：原本像卡死）
 #                      不改 /etc/bashrc、/etc/profile。舊版（v2）裝過的主機 2.2 會判「要更新」，-F／--install-cmdlog 自動換新
 #                      同時加固（Antigravity 檢核＋裁判）：載入時已被別人鎖住的不硬改、留 syslog 警告；一律 builtin declare -g；開機檔改過 history 設定
 #                      → 上鎖後重新載入舊紀錄；promptvars 被關掉會開回；子 shell 帶 export 的舊旗標照樣記；bash 4.4 以前沒有 PS0 改成跑完補送；
@@ -115,7 +122,7 @@ unset GL_BASH_REEXEC
 # ============================================================
 
 # 不用 set -o pipefail：本腳本大量 `cmd | grep -q`，pipefail 會因 SIGPIPE 間歇誤判（v1.2 拿掉）
-GL_VER="1.6.22"                     # 版號（標題、報告都用這個）
+GL_VER="1.6.23"                     # 版號（標題、報告都用這個）
 umask 077
 if [[ $EUID -ne 0 ]]; then echo "請用 root 執行"; exit 1; fi
 
@@ -136,12 +143,13 @@ wait_msg() {   # JSON／只讀查詢模式不印（給 WEBITv3 讀的，不要�
     { printf '      … %s\n' "$*" > /dev/tty; } 2>/dev/null || printf '      … %s\n' "$*" >&2; }
 SM_TIMEOUT=30   # subscription-manager 最多等幾秒
 sm_query() {   # 1.16 共用：設 SM_CODE（ok／none 沒裝／unreg 沒憑證／timeout／err 讀不到狀態／status 狀態不合格）、SM_ST、SM_WHY（給人看的一句）；回 0＝已註冊
-    SM_ST=""; SM_CODE=err; local o r=0
+    SM_ST=""; SM_OUT=""; SM_WHY=""; SM_CODE=err; local o r=0
     command -v subscription-manager >/dev/null 2>&1 || { SM_CODE=none; SM_WHY="沒有 subscription-manager"; return 1; }
     # 沒註冊就不問伺服器：內網連不到 subscription.rhsm.redhat.com，status 會卡約 2 分鐘才回（007T 實測）
     [[ -s /etc/pki/consumer/cert.pem ]] || { SM_CODE=unreg; SM_WHY="未註冊（沒有 /etc/pki/consumer/cert.pem，沒有問註冊伺服器）"; return 1; }
     wait_msg "查註冊狀態（subscription-manager status，最多 ${SM_TIMEOUT} 秒）"
     o=$(LC_ALL=C timeout -k 5 "$SM_TIMEOUT" subscription-manager status 2>&1) || r=$?
+    SM_OUT=$o   # v1.6.23：給 1.16 報告用，不再另外跑一次
     if (( r == 124 || r == 137 )); then SM_CODE=timeout; SM_WHY="連不到註冊伺服器（subscription-manager status 等了 ${SM_TIMEOUT} 秒沒回應）"; return 1; fi
     SM_ST=$(awk -F: '/Overall Status/{gsub(/^ +| +$/,"",$2);print $2;exit}' <<<"$o")
     if [[ -z $SM_ST ]]; then   # 沒有 Overall Status：連線被拒、TLS、DNS 等立即失敗 → 帶出第一行錯誤（不當成未註冊，也不重跑註冊）
@@ -282,6 +290,12 @@ FCB_AUTO_ID=(  'FCB-01-002-0017' 'TWGCB-01-012-0132' )
 FCB_AUTO_CMD=( '{ [ -f /etc/systemd/system.conf ] || printf "[Manager]\n" > /etc/systemd/system.conf; } && { grep -q "^CtrlAltDelBurstAction=none" /etc/systemd/system.conf || echo "CtrlAltDelBurstAction=none" >> /etc/systemd/system.conf; } && systemctl mask ctrl-alt-del.target && systemctl daemon-reexec'
                'rpm -q audit audit-libs >/dev/null 2>&1 || if command -v dnf >/dev/null; then timeout -k 10 600 dnf -y --setopt=timeout=20 --setopt=retries=1 install audit audit-libs; else timeout -k 10 600 yum -y --setopt=timeout=20 --setopt=retries=1 install audit audit-libs; fi' )
 GCB_REF="$SCRIPT_DIR/gcb_ref_rhel9.json"   # TWGCB-01-012 官方說明文件轉檔（公司內部才有；沒有時第 6 頁只顯示項次）
+FCB_CRON='00 16 * * 1,4 /usr/bin/flock -w 0 /root/cronjob/logs/fcbrhel.lock sh /opt/fcb/fcbrhel.sh > /root/cronjob/logs/fcbrhel.log 2>&1'   # 2.7 排程範本（2026-12-02 測試機實查）；v1.6.23 移到全域給 --fix-item fcbinst 用
+fcb_tgz() {   # v1.6.23：/opt 最新、可信（一般檔、非連結、root 擁有、別人不可寫）的 FCB 安裝包；不可信的不會遮住較舊的可信包
+    local p best=""; shopt -s nullglob
+    for p in /opt/fcb*.tgz /opt/fcb*.tar.gz; do fcb_trusted "$p" || continue; [[ -z $best || $p -nt $best ]] && best=$p; done
+    shopt -u nullglob; [[ -n $best ]] && printf '%s\n' "$best"
+}
 # 重跑 FCB：先確認 /opt/fcb 與 fcbrhel.sh 是 root 的、別人不可寫，才以 root 執行
 FCB_RERUN='[ -f /opt/fcb/fcbrhel.sh ] && [ ! -L /opt/fcb/fcbrhel.sh ] && [ "$(stat -c %U /opt/fcb/fcbrhel.sh)" = root ] && [ "$(stat -c %U /opt/fcb)" = root ] && ! stat -c %A /opt/fcb /opt/fcb/fcbrhel.sh | cut -c6,9 | grep -q w && mkdir -p /root/cronjob/logs && /usr/bin/flock -w 0 /root/cronjob/logs/fcbrhel.lock sh /opt/fcb/fcbrhel.sh > /root/cronjob/logs/fcbrhel.log 2>&1'
 F_ID=(); F_ST=(); F_CAT=(); F_NAME=(); F_DESC=(); F_NOTE=(); F_EV=(); FCB_SRC=""; FCB_SUSPECT=""
@@ -395,7 +409,26 @@ show_done() {
 }
 show_progress() { printf "  ${C_D}[%-5s] %s ...${C_0}\r" "$1" "$2"; }
 cat_header()  { echo; echo -e "${BG_Y} $1 ${C_0}"; printf "\n==================== %s ====================\n" "$1" >> "$RPT"; }
-rpt_item()    { printf "\n##%s %s\n" "$1" "$2" >> "$RPT"; show_progress "$1" "$2"; }
+rpt_item()    { printf "\n##%s %s\n" "$1" "$2" >> "$RPT"; show_progress "$1" "$2"; [[ -n ${GL_LIVE:-} ]] && live_item "$1" "$2"; }
+# v1.6.22（007T：第一次檢查畫面停在「逐項檢查中」好幾分鐘，像卡死）：輸出被收進檔案時，另外把「正在查哪一項」逐行印到終端機，
+#   同一項超過 15 秒，每 15 秒再印一次「還在查」；GL_LIVE＝記目前項目的檔案（run_fix 設定）
+live_tty() { { printf '%s\n' "$*" > /dev/tty; } 2>/dev/null || printf '%s\n' "$*" >&2; }
+live_item() {
+    local now; now=$(date +%s)
+    printf '%s|%s %s\n' "$now" "$1" "$2" > "$GL_LIVE"
+    live_tty "$(printf '      [%3d 秒] 檢查 %s %s' $(( now - GL_LIVE_T0 )) "$1" "$2")"
+}
+live_start() {   # $1 = 狀態檔；背景每 15 秒看一次，同一項跑超過 15 秒就印「還在查」
+    GL_LIVE=$1; GL_LIVE_T0=$(date +%s); : > "$GL_LIVE"
+    ( trap 'exit 0' TERM
+      while sleep 15; do
+          IFS='|' read -r t what < "$GL_LIVE" 2>/dev/null || continue
+          [[ $t =~ ^[0-9]+$ ]] || continue
+          (( $(date +%s) - t >= 15 )) && live_tty "               … 還在查 $what（這一項已 $(( $(date +%s) - t )) 秒）"
+      done ) &
+    GL_LIVE_PID=$!
+}
+live_stop() { [[ -n ${GL_LIVE_PID:-} ]] && { kill "$GL_LIVE_PID" 2>/dev/null; wait "$GL_LIVE_PID" 2>/dev/null; }; GL_LIVE=""; GL_LIVE_PID=""; }
 rpt_cmd()     {   # 每個參數＝一個指令：先印指令一行、再印輸出；SNMP community 一律遮罩
     local c out show
     for c in "$@"; do
@@ -872,8 +905,13 @@ arc_install() {   # $1＝-n 只列不改
 ip2int() { local a b c d; IFS=. read -r a b c d <<<"$1"; echo $(( (10#$a<<24)+(10#$b<<16)+(10#$c<<8)+10#$d )); }
 edr_auto() {   # -F --auto（選單 A）：EDR 沒裝就不問直接裝；缺資料就跳過、原因記到 A_NOTES。回傳 0＝有裝（要重跑檢查）／1＝跳過／2＝裝失敗（算進失敗項數）
     local i need=0 f=$SCRIPT_DIR/$EDR_INSTALLER bad c n rc
+    if [[ -z $EDR_PROC || -z $EDR_BIN ]]; then   # v1.6.23（007T）：公開版沒預設值，conf 沒填時 1.22 只給 WARN、A 不裝也沒講 → 列進報告最上面
+        if [[ -n ${GL_A_NOEDR:-} ]]; then A_NOTES+=("EDR 沒裝：這次執行指定不裝（WEBITv3 表單「不裝 EDR」或 --no-edr）")
+        else A_NOTES+=("EDR 沒判斷也沒裝：golive_site.conf 沒填 EDR_PROC／EDR_BIN（還有 EDR_SITE_CODE 機房代碼），填好後重按 A 或選單 6→7"); fi
+        return 1; fi
     for i in "${!R_ID[@]}"; do [[ ${R_ID[$i]} == 1.22 && ${R_ST[$i]} == FAIL ]] && need=1; done
     (( need )) || return 1
+    if [[ -n ${GL_A_NOEDR:-} ]]; then A_NOTES+=("EDR 沒裝：這次執行指定不裝（WEBITv3 表單「不裝 EDR」或 --no-edr）"); return 1; fi
     if [[ -n ${GL_A_NOENV:-} ]]; then A_NOTES+=("EDR 沒裝：正式／測試判斷不出來，不知道該註冊哪一組（golive_site.conf 補 SITE_MAP 第三欄或 GOLIVE_ENV 後重按 A，或選單 6→7）"); return 1; fi
     if [[ ! -e $f && ! -L $f ]]; then A_NOTES+=("EDR 沒裝：找不到安裝檔 $f（用 edr_bundle_make.sh 產生後放進來，root 600）"); return 1; fi
     bad=$(edr_installer_bad); [[ -z $bad ]] || { A_NOTES+=("EDR 沒裝：安裝檔 $f $bad（要 chown root:root、chmod 600）"); return 1; }
@@ -1138,8 +1176,12 @@ fi
 rpt_item "1.16" "註冊（有版權）"
 # Satellite 註冊是一次性動作（register_satellite.sh 內沒有 cron，2026-12-02 測試機實查），只看目前註冊狀態
 if [[ $OS_FAMILY == rhel ]] && command -v subscription-manager >/dev/null; then
-    rpt_cmd "subscription-manager status" "ls -l /opt/register_satellite/register_satellite.sh /opt/register_satellite*.tgz /opt/register_satellite*.tar.gz"
-    if sm_query; then   # v1.6.21：沒註冊不問伺服器、有註冊最多等 30 秒；逾時＝不合格
+    # v1.6.23（007T 12-07：選單 4 停在 1.16 兩分多）：報告不再另外直接跑 subscription-manager status（沒逾時、沒註冊會卡約 2 分鐘）→ 只跑 sm_query 一次，輸出附進報告
+    rpt_cmd "ls -l /etc/pki/consumer/cert.pem" "ls -l /opt/register_satellite/register_satellite.sh /opt/register_satellite*.tgz /opt/register_satellite*.tar.gz"
+    _smok=0; sm_query && _smok=1
+    { echo "subscription-manager status（最多 ${SM_TIMEOUT} 秒；沒有憑證就不問伺服器）"
+      if [[ $SM_CODE == unreg || $SM_CODE == none ]]; then echo "（沒有執行：$SM_WHY）"; else [[ -n $SM_OUT ]] && echo "$SM_OUT"; (( _smok )) || echo "（$SM_WHY）"; fi; } >> "$RPT"
+    if (( _smok )); then   # v1.6.21：沒註冊不問伺服器、有註冊最多等 30 秒；逾時＝不合格
         done_item "1.16" "註冊（Satellite）" PASS "$SM_WHY" "Current／Registered" ""
     else
         done_item "1.16" "註冊（Satellite）" FAIL "$SM_WHY" "Current／Registered" "bash '$SELF' --fix-item satellite"
@@ -1324,12 +1366,12 @@ else
 fi
 
 # ---- 補充：強化檢核 FCB（SOP STEP 22），密碼／鎖定／稽核以它為準 ----
-FCB_CRON='00 16 * * 1,4 /usr/bin/flock -w 0 /root/cronjob/logs/fcbrhel.lock sh /opt/fcb/fcbrhel.sh > /root/cronjob/logs/fcbrhel.log 2>&1'   # 範本（2026-12-02 測試機實查）
 rpt_item "2.7" "FCB 排程（補充，SOP STEP 22）"; rpt_cmd "ls -l /opt/fcb/fcbrhel.sh" "crontab -l | grep fcbrhel.sh" "ls -ld /root/cronjob/logs"
 if [[ $OS_FAMILY == deb ]] && [[ ! -d /opt/fcb ]]; then
     done_item "2.7" "FCB 排程（補充）" NA "Debian 系無 FCB 腳本（fcbrhel 僅 RHEL）" "N/A" ""
 elif [[ ! -f /opt/fcb/fcbrhel.sh ]]; then
-    done_item "2.7" "FCB 排程（補充）" FAIL "沒有 /opt/fcb/fcbrhel.sh" "腳本在＋有排程＋log 目錄" "# 照 SOP STEP 22 解 fcb.tgz 到 /opt，再補 crontab：$FCB_CRON"
+    if [[ -n $(fcb_tgz) ]]; then done_item "2.7" "FCB 排程（補充）" FAIL "沒有 /opt/fcb/fcbrhel.sh（/opt 有 $(fcb_tgz)，-F／選單 A 會自己解開裝好）" "腳本在＋有排程＋log 目錄" "bash '$SELF' --fix-item fcbinst"
+    else done_item "2.7" "FCB 排程（補充）" FAIL "沒有 /opt/fcb/fcbrhel.sh，/opt 也沒有 fcb*.tgz" "腳本在＋有排程＋log 目錄" "# 把 fcb.tgz 放到 /opt 後重按 A（或照 SOP STEP 22 解到 /opt，再補 crontab：$FCB_CRON）"; fi
 elif ! root_cron_has fcbrhel.sh; then
     done_item "2.7" "FCB 排程（補充）" FAIL "crontab -l 沒有 fcbrhel.sh 排程" "腳本在＋有排程＋log 目錄" "mkdir -p /root/cronjob/logs && (crontab -l 2>/dev/null; echo '$FCB_CRON') | crontab -"
 elif [[ ! -d /root/cronjob/logs ]]; then
@@ -1584,6 +1626,16 @@ done_item "7.4" "硬體資訊" INFO "CPU ${CPU_N:-?} 核（${CPU_M:-型號不明
 # ============================================================
 # 產出 Review / Fix / 壓縮
 # ============================================================
+calc_verdict() {   # v1.6.23：跟 HTML 大字裁定同規則 → VERDICT＝NOGO（不可上線）／CHECK（需確認後上線）／GO（可以上線）＋各類計數
+    local i
+    V_SF=0; V_SW=0; V_SN=0; V_QF=0; V_QW=0
+    for i in "${!S_ST[@]}"; do case ${S_ST[$i]} in FAIL) ((V_SF++));; WARN) ((V_SW++));; NOTRUN) ((V_SN++));; esac; done
+    for i in "${!Q_ST[@]}"; do case ${Q_ST[$i]} in FAIL) ((V_QF++));; WARN) ((V_QW++));; esac; done
+    if (( CNT_FAIL + V_SF + V_QF > 0 )); then VERDICT=NOGO
+    elif (( CNT_WARN + V_SW + V_SN + V_QW > 0 )) || [[ -n $REQ_FILE && -n $REQ_ERR ]]; then VERDICT=CHECK
+    else VERDICT=GO; fi
+    return 0
+}
 write_outputs() {
 {
     echo "伺服器上線前檢查 Review — ${HOST} — $(date '+%F %T')"
@@ -2705,7 +2757,8 @@ run_fix() {   # $1 = yes 不問／auto 選單 A（不問＋EDR 直接裝＋沒�
     if [[ $1 != yes && -z $AUTO ]] && ! { : </dev/tty; } 2>/dev/null; then echo "沒有終端機可確認，要自動設定請加 -y"; return 2; fi
     local WD; WD=$(mktemp -d /tmp/golive_fix_XXXX) || return 2; chmod 700 "$WD"
     trap 'rm -rf "$WD"' RETURN
-    echo -e "\n${C_B}【1/3】第一次檢查（設定前）${C_0}"; echo "      … 逐項檢查中，約 1～3 分鐘，跑完才會列結果"; run_selected "$all" >"$WD/first.out" 2>&1
+    echo -e "\n${C_B}【1/3】第一次檢查（設定前）${C_0}"; echo "      … 逐項檢查中，約 1～3 分鐘；下面一項一項列出正在查什麼，結果最後一起列"
+    live_start "$WD/live"; run_selected "$all" >"$WD/first.out" 2>&1; live_stop
     local first_dir=$OUT_DIR
     local i p cmd seen="" t_cmd=() t_id=() t_pr=() todo=() ids=() manual=() fcb_do=0
     for i in "${!R_ID[@]}"; do
@@ -2787,7 +2840,13 @@ run_fix() {   # $1 = yes 不問／auto 選單 A（不問＋EDR 直接裝＋沒�
     if (( ${#A_NOTES[@]} )); then echo -e "${C_Y}選單 A 沒做到的項目（也列在報告最上面）：${C_0}"; a_notes_text; fi
     # 給選單 A 讀（重開機前印報告位置與雜湊值）：只寫 root 擁有、別人不可寫、不是連結的檔
     if [[ -n ${GL_A_RESULT:-} && -f $GL_A_RESULT && ! -L $GL_A_RESULT && $(stat -c %u "$GL_A_RESULT") == 0 ]] && (( (8#$(stat -c %a "$GL_A_RESULT") & 8#022) == 0 )); then
-        printf 'OUT_DIR=%s\nTGZ=%s\nSUMS=%s\nFAIL=%s\nFIXFAIL=%s\nGATED=%s\n' "$OUT_DIR" "${TGZ:-}" "${SUMS:-}" "$CNT_FAIL" "$nf" "${gated:-0}" > "$GL_A_RESULT"; fi
+        local _rp; _rp=$(root_pw_state 2>/dev/null | head -n 1); _rp=${_rp%% *}; [[ $_rp =~ ^(set_by_golive|changed_since|unknown)$ ]] || _rp=unknown
+        calc_verdict
+        local _cc=$'[\001-\037\177]'   # 值裡不留換行等控制字元（呼叫端一行一個 KEY=VALUE）
+        { printf 'OUT_DIR=%s\nTGZ=%s\nSUMS=%s\nFAIL=%s\nFIXFAIL=%s\nGATED=%s\n' "${OUT_DIR//$_cc/}" "${TGZ//$_cc/}" "${SUMS//$_cc/}" "$CNT_FAIL" "$nf" "${gated:-0}"
+          printf 'GL_VER=%s\nVERDICT=%s\nWARN=%s\nINFO=%s\nPASS=%s\nNA=%s\nSOP_FAIL=%s\nSOP_WARN=%s\nSOP_NOTRUN=%s\nREQ_FAIL=%s\nREQ_WARN=%s\n' "$GL_VER" "$VERDICT" "$CNT_WARN" "$CNT_INFO" "$CNT_PASS" "$CNT_NA" "$V_SF" "$V_SW" "$V_SN" "$V_QF" "$V_QW"
+          printf 'ENV=%s\nENV_GUESSED=%s\nROOT_PW_STATE=%s\nTICKET=%s\nHOST=%s\nMANUAL=%s\nA_NOTES=%s\n' "$GOLIVE_ENV" "${GL_ENV_GUESSED:-0}" "$_rp" "${TICKET:-}" "$(tr -cd 'A-Za-z0-9._-' <<<"$HOST")" "${#manual[@]}" "${#A_NOTES[@]}"
+        } > "$GL_A_RESULT"; fi
     return $nf
 }
 
@@ -3165,6 +3224,35 @@ fix_item() {
         systemctl enable "$SNMP_SVC" >/dev/null 2>&1 || echo "（enable $SNMP_SVC 失敗，開機不會自動起來）"
         if systemctl restart "$SNMP_SVC" 2>/dev/null && sleep 1 && svc_active "$SNMP_SVC" && snmp_has_comm; then echo "$SNMP_SVC 執行中；community $SNMP_MASK"; return 0; fi
         echo "$SNMP_SVC 起不來，還原設定"; cp -a "$bk$SNMP_CONF" "$SNMP_CONF"; systemctl try-restart "$SNMP_SVC"; return 1 ;;
+    fcbinst)   # 2.7（v1.6.23，使用者 12-04：「如果偵測沒有，請他自己解壓縮、自己安裝」）：/opt 的 fcb*.tgz 解到 /opt → 補 log 目錄與 root 排程
+        [[ $OS_FAMILY == rhel ]] || { echo "SKIP：不是 RHEL，沒有 FCB 腳本（fcbrhel 只給 RHEL）"; return 3; }
+        local fd=/opt/fcb fx=/opt/fcb/fcbrhel.sh tg lst lsv wd ct ce
+        if [[ ! -e $fx && ! -L $fx ]]; then
+            [[ -e $fd || -L $fd ]] && { echo "SKIP：FCB 沒裝：$fd 已存在但沒有 fcbrhel.sh，不覆蓋，請人工看"; return 3; }
+            [[ -d /opt && ! -L /opt && $(stat -c %U /opt) == root ]] && ! stat -c %A /opt | cut -c6,9 | grep -q w || { echo "SKIP：FCB 沒裝：/opt 不是 root 專用，不解開"; return 3; }
+            tg=$(fcb_tgz)
+            [[ -n $tg ]] || { echo "SKIP：FCB 沒裝：/opt 找不到 root 擁有、別人不可寫的 fcb*.tgz（新機範本應該有；放進 /opt 後重按 A）"; return 3; }
+            lsv=$(LC_ALL=C tar -tvzf "$tg" 2>/dev/null) || { echo "$tg 解不開（壞檔？）"; return 1; }
+            lst=$(LC_ALL=C tar -tzf "$tg" 2>/dev/null) || { echo "$tg 解不開（壞檔？）"; return 1; }
+            if grep -Eq '^[^-d]' <<<"$lsv" || grep -Evq '^(\./)?fcb(/|$)' <<<"$lst" || grep -Eq '(^|/)\.\.(/|$)' <<<"$lst" \
+               || ! grep -Eq '^d.* (\./)?fcb/?$' <<<"$lsv" || ! grep -Eq '^-.* (\./)?fcb/fcbrhel\.sh$' <<<"$lsv"; then
+                echo "SKIP：FCB 沒裝：$tg 內容不對（要只有 fcb/ 資料夾的一般檔、要有 fcb/fcbrhel.sh、不可有連結或 ..），不解開"; return 3; fi
+            wd=$(umask 077; mktemp -d /opt/.golive_fcb_XXXXXX) || { echo "建不了暫存資料夾"; return 1; }
+            if ! tar -xzf "$tg" -C "$wd" --no-same-owner --no-same-permissions || [[ ! -d $wd/fcb || -L $wd/fcb || ! -f $wd/fcb/fcbrhel.sh ]] \
+               || ! chown -R root:root "$wd/fcb" || ! chmod -R go-w,a-s "$wd/fcb" || ! chmod 755 "$wd/fcb" || ! mv -nT "$wd/fcb" "$fd" || [[ ! -f $fx ]]; then
+                rm -rf "$wd"; echo "解開 $tg 失敗（沒有動 $fd）"; return 1; fi
+            rmdir "$wd" 2>/dev/null; echo "已解開 $tg → $fd"
+        fi
+        [[ ! -L $fd && ! -L $fx && $(stat -c %U "$fd" 2>/dev/null) == root ]] && fcb_trusted "$fx" && ! stat -c %A "$fd" | cut -c6,9 | grep -q w \
+            || { echo "SKIP：FCB 排程沒加：$fx 或 $fd 不是 root 專用（或是連結），不排程"; return 3; }
+        mkdir -p /root/cronjob/logs || { echo "建不了 /root/cronjob/logs"; return 1; }
+        if root_cron_has fcbrhel.sh; then echo "root 排程已有 fcbrhel.sh，不重複加"; return 0; fi
+        ce=$(crontab -l -u root 2>&1 >/dev/null); ct=$(crontab -l -u root 2>/dev/null)
+        if [[ -z $ct && -n $ce && $ce != *"no crontab for"* ]]; then echo "讀不到 root 現有排程（$ce），為了不蓋掉舊排程，不加"; return 1; fi
+        { [[ -n $ct ]] && printf '%s\n' "$ct"; echo "$FCB_CRON"; } | crontab -u root - || { echo "寫 root 排程失敗"; return 1; }
+        root_cron_has fcbrhel.sh || { echo "寫了排程但讀回來沒有 fcbrhel.sh"; return 1; }
+        echo "已加 root 排程：$FCB_CRON"
+        return 0 ;;
     satellite)   # 1.16（v1.6.19）：/opt 的 register_satellite*.tgz 解開跑 register_satellite.sh；腳本內含 token → 輸出只寫 root 600 的 log，成功就刪，不進報告
         [[ $OS_FAMILY == rhel ]] && command -v subscription-manager >/dev/null || { echo "不是 RHEL 或沒有 subscription-manager，不用註冊"; return 0; }
         sm_query && { echo "已註冊（$SM_WHY），不重跑"; return 0; }
@@ -3277,7 +3365,7 @@ fix_item() {
         done
         [[ $FCB_TMP == /tmp/golive_fcb_* ]] && rm -r -f -- "$FCB_TMP"
         echo "FCB 逐項：完成 $n_ok、失敗 $n_bad"; (( n_bad == 0 )) ;;
-    *) echo "未知項目 $1（dns|firewall|selinux|sysacct|mail|snmp-public|telnet|snmp|satellite|ssh|rootpw|fcb）"; return 2 ;;
+    *) echo "未知項目 $1（dns|firewall|selinux|sysacct|mail|snmp-public|telnet|snmp|satellite|ssh|rootpw|fcb|fcbinst）"; return 2 ;;
     esac
 }
 if [[ $1 == --fix-item ]]; then [[ $EUID -eq 0 ]] || { echo "--fix-item 要 root"; exit 2; }; fix_item "${@:2}"; exit $?; fi   # v1.6.19：原本只傳 $2，sysacct PROD 的 PROD 收不到
@@ -3342,6 +3430,7 @@ case "$1" in
                echo "      $0 --install-cmdlog   只安裝「每個人的指令紀錄」（2.2：history 帶時間＋每個指令寫 $CMDLOG_FILE，先備份）"
                echo "      $0 --install-arcsight [-n]   只設定 syslog 轉送本機房 ArcSight（5.4，先備份；-n 只列會改什麼）"
                echo "      $0 --fix-item <dns|firewall|selinux|sysacct PROD|mail|snmp-public|telnet>   單獨做一項自動設定（1.3／1.8／1.17／1.21／3.4／3.5，各自先備份）"
+               echo "      $0 --fix-item fcbinst   v1.6.23：2.7 用 /opt 的 fcb*.tgz 解開裝好＋補 root 排程"
                echo "      $0 --fix-item <snmp|satellite|ssh|rootpw PROD|UAT>   v1.6.19：1.10 SNMP community、1.16 Satellite 註冊、3.1 SSH 弱加密、root 密碼（golive_site.conf，值不顯示）"
                echo "      $0 --fix-item fcb <動作…>   2.8 FCB 逐項（只接受腳本內對照表的動作；-F／選單 A 會自己挑）"
                echo "      $0 --install-edr -e PROD|UAT   只安裝 EDR（同目錄 $EDR_INSTALLER，依機房選群組）"
