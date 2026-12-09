@@ -11,6 +11,10 @@ fi
 unset GL_BASH_REEXEC
 # ============================================================
 # 伺服器上線前檢查 v1.6.21（測試版）
+#   v1.6.25 2026-12-09（008T 新機）：①U20 /opt 沒有 fcb*.tgz／register_satellite*.tgz 時，-F／選單 A 到本程式所在資料夾找同名包，
+#                        可信（root 擁有、別人不可寫、非連結；資料夾也要 root 專用）就複製到 /opt（不覆蓋），使用者不用再手動搬
+#                      ②U21 FCB 報告的標題列（第一欄 TWGCB-ID）不再被當成「結果欄無法辨識」：項次規則改成 TWGCB-／FCB- 後面要接數字；讀報告先去 UTF-8 BOM
+#                      ③（Antigravity 檢核）可信判定改單次 stat、失敗＝不可信；程式資料夾每一層上層都要 root 專用；Satellite 挑包只挑可信的
 #   v1.6.24 2026-12-09（007T 交機後使用者：「修好 script，等等我們再來一遍」）：
 #                      ①U16 RHEL 8 公司 FCB 6 條自動修（--fix-item fcb8：0007 攝影機、0008 IEEE1394、0009 藍牙 → modprobe；0016 Ctrl+Alt+Del、0020 登入警語 → dconf；
 #                        0019 sudo 用本人密碼 → /etc/sudoers.d/99-stig-password-policy，visudo 驗過才放）。只做 RHEL 8；各自先備份、可重跑、改完驗證
@@ -127,7 +131,7 @@ unset GL_BASH_REEXEC
 # ============================================================
 
 # 不用 set -o pipefail：本腳本大量 `cmd | grep -q`，pipefail 會因 SIGPIPE 間歇誤判（v1.2 拿掉）
-GL_VER="1.6.24"                     # 版號（標題、報告都用這個）
+GL_VER="1.6.25"                     # 版號（標題、報告都用這個）
 umask 077
 if [[ $EUID -ne 0 ]]; then echo "請用 root 執行"; exit 1; fi
 
@@ -278,9 +282,80 @@ exc_audit_tools_root() {   # audit 核心工具都要在、都 root:root（只�
     [[ -z $bad ]] && { echo "audit 核心工具都在且為 root:root"; return 0; }; echo "$bad"; return 1
 }
 fcb_verify() { case $1 in exc_audit_tools_root) exc_audit_tools_root ;; exc_audit_pkg) exc_audit_pkg ;; *) echo "未知的另驗函式 $1"; return 1 ;; esac; }
-fcb_trusted() {    # $1=檔案：一般檔、非連結、root 擁有、群組與其他人不可寫
-    [[ -f $1 && ! -L $1 && $(stat -c %U "$1") == root ]] || return 1
-    local m; m=$(stat -c %A "$1"); [[ ${m:5:1} != w && ${m:8:1} != w ]]
+fcb_trusted() {    # $1=檔案：一般檔、非連結、root 擁有、群組與其他人不可寫（v1.6.25：單次 stat，stat 失敗＝不可信）
+    [[ -f $1 && ! -L $1 ]] || return 1
+    local st u a; st=$(stat -c '%u %a' -- "$1" 2>/dev/null) || return 1; read -r u a <<<"$st"
+    [[ $u == 0 && $a =~ ^[0-7]+$ ]] && (( (8#$a & 8#022) == 0 ))
+}
+dir_rootonly() {   # v1.6.25：$1=絕對路徑資料夾：它與每一層上層都不是連結、root 擁有、群組與其他人不可寫；stat 失敗＝不符合
+    local d=$1 st u a
+    [[ $d == /* ]] || return 1
+    while :; do
+        [[ -d $d && ! -L $d ]] || return 1
+        st=$(stat -c '%u %a' -- "$d" 2>/dev/null) || return 1; read -r u a <<<"$st"
+        [[ $u == 0 && $a =~ ^[0-7]+$ ]] && (( (8#$a & 8#022) == 0 )) || return 1
+        [[ $d == / ]] && return 0
+        d=${d%/*}; [[ -n $d ]] || d=/
+    done
+}
+opt_tgz() {   # v1.6.25：$1=檔名開頭 → /opt 最新、可信的安裝包；不可信的不會遮住較舊的可信包（fcb 與 register_satellite 共用）
+    local p best=""; shopt -s nullglob
+    for p in /opt/"$1"*.tgz /opt/"$1"*.tar.gz; do fcb_trusted "$p" || continue; [[ -z $best || $p -nt $best ]] && best=$p; done
+    shopt -u nullglob; [[ -n $best ]] && printf '%s\n' "$best"
+}
+# v1.6.25：程式資料夾的實際路徑（解開連結）
+pkg_dir() { local d; d=$(cd -P -- "$SCRIPT_DIR" 2>/dev/null && pwd -P) && printf '%s\n' "$d"; }
+pkg_local() {   # v1.6.25 U20：$1=檔名開頭（fcb／register_satellite）→ 程式資料夾裡最新、可信的安裝包（資料夾每一層要 root 專用、不是 /opt 本身）
+    local d p best=""; d=$(pkg_dir) || return 1
+    [[ $d != /opt ]] && dir_rootonly "$d" || return 1
+    shopt -s nullglob
+    for p in "$d/$1"*.tgz "$d/$1"*.tar.gz; do fcb_trusted "$p" || continue; [[ -z $best || $p -nt $best ]] && best=$p; done
+    shopt -u nullglob; [[ -n $best ]] && printf '%s\n' "$best"
+}
+pkg_hint() {   # v1.6.25 U20：程式資料夾有同名包但沒被採用時，印一句原因（沒有就不印）
+    local d p bad="" ok=1; d=$(pkg_dir) || return 0
+    [[ $d != /opt ]] && dir_rootonly "$d" || ok=0
+    shopt -s nullglob
+    for p in "$d/$1"*.tgz "$d/$1"*.tar.gz; do (( ok )) && fcb_trusted "$p" || bad+="${p##*/} "; done
+    shopt -u nullglob
+    [[ -n $bad ]] && printf '（程式資料夾 %s 有 %s但沒採用：檔案要 root 擁有、別人不可寫、不是連結，資料夾每一層也要 root 專用；例 chown root:root 檔案 && chmod 600 檔案）' "$d" "$bad"
+    return 0
+}
+fcb_tgz_ok() {   # v1.6.25（裁判）：$1=要驗的檔 $2=顯示名；0＝合格；1＝解不開；3＝內容不對（只能有 fcb/ 一般檔、要有 fcb/fcbrhel.sh、無連結或 ..）
+    local f=$1 n=${2:-$1} lsv lst
+    lsv=$(LC_ALL=C tar -tvzf "$f" 2>/dev/null) || { echo "$n 解不開（壞檔？）"; return 1; }
+    lst=$(LC_ALL=C tar -tzf "$f" 2>/dev/null) || { echo "$n 解不開（壞檔？）"; return 1; }
+    if grep -Eq '^[^-d]' <<<"$lsv" || grep -Evq '^(\./)?fcb(/|$)' <<<"$lst" || grep -Eq '(^|/)\.\.(/|$)' <<<"$lst" \
+       || ! grep -Eq '^d.* (\./)?fcb/?$' <<<"$lsv" || ! grep -Eq '^-.* (\./)?fcb/fcbrhel\.sh$' <<<"$lsv"; then
+        echo "SKIP：FCB 沒裝：$n 內容不對（要只有 fcb/ 資料夾的一般檔、要有 fcb/fcbrhel.sh、不可有連結或 ..），不解開"; return 3; fi
+    return 0
+}
+sat_tgz_ok() {   # v1.6.25（裁判）：$1=要驗的檔 $2=顯示名；0＝合格；1＝解不開；3＝內容不對（只能有 register_satellite/、無連結或 ..）
+    local f=$1 n=${2:-$1} x l
+    x=$(LC_ALL=C tar -tvzf "$f" 2>/dev/null) || { echo "$n 解不開（壞檔？）"; return 1; }
+    l=$(LC_ALL=C tar -tzf "$f" 2>/dev/null) || { echo "$n 解不開（壞檔？）"; return 1; }
+    if grep -Eq '^[lh]' <<<"$x" || grep -Evq '^(\./)?register_satellite(/|$)' <<<"$l" || grep -Eq '(^|/)\.\.(/|$)' <<<"$l"; then
+        echo "SKIP：Satellite 沒註冊：$n 裡面不是只有 register_satellite/ 資料夾（或有連結、..），不解開"; return 3; fi
+    return 0
+}
+pkg_stage() {   # v1.6.25 U20：/opt 沒有可信的 $1 包時，把 pkg_local 找到的包複製到 /opt（不覆蓋、root 600）
+    # $2＝內容驗證函式（fcb_tgz_ok／sat_tgz_ok）：驗過才放進 /opt，壞包不落地（裁判 12-09）
+    # 回傳 0＝已複製；1＝不用或沒得複製；2＝有可信來源但沒複製成（原因已印）；3＝來源內容不對（原因已印，/opt 沒動）
+    local src dst tmp
+    [[ -n $(opt_tgz "$1") ]] && return 1
+    src=$(pkg_local "$1") || return 1
+    [[ -d /opt && ! -L /opt ]] && dir_rootonly /opt || { echo "程式資料夾有 $src，但 /opt 不是 root 專用，不複製"; return 2; }
+    dst=/opt/${src##*/}
+    [[ -e $dst || -L $dst ]] && { echo "程式資料夾有 $src，但 /opt 已有同名的 $dst（不可信、沒採用），不覆蓋；請人工確認"; return 2; }
+    tmp=$(umask 077; mktemp /opt/.golive_pkg_XXXXXX) || { echo "/opt 建不了暫存檔，不複製 $src"; return 2; }
+    # 先複製到暫存檔（-P 不跟連結）、驗過再 ln（目的已存在就失敗，不覆蓋；不用 cp -n，新版 coreutils 會印警告）
+    if cp -P --preserve=timestamps -- "$src" "$tmp" && [[ -f $tmp && ! -L $tmp ]] && fcb_trusted "$src" \
+       && chown root:root "$tmp" && chmod 600 "$tmp" && cmp -s -- "$src" "$tmp"; then
+        local vr=0; [[ -n ${2:-} ]] && { "$2" "$tmp" "$src" || vr=$?; }
+        (( vr )) && { rm -f -- "$tmp"; (( vr == 3 )) && return 3; return 2; }
+        if ln -T -- "$tmp" "$dst"; then rm -f -- "$tmp"; echo "已從程式資料夾複製 $src → $dst"; return 0; fi
+    fi
+    rm -f -- "$tmp"; echo "從程式資料夾複製 $src 到 /opt 失敗"; return 2
 }
 # 公司自訂 FCB 項（官方 TWGCB 文件沒有）：三個陣列同索引
 FCB_KB_ID=(  'FCB-01-002-0017' )
@@ -296,11 +371,8 @@ FCB_AUTO_CMD=( '{ [ -f /etc/systemd/system.conf ] || printf "[Manager]\n" > /etc
                'rpm -q audit audit-libs >/dev/null 2>&1 || if command -v dnf >/dev/null; then timeout -k 10 600 dnf -y --setopt=timeout=20 --setopt=retries=1 install audit audit-libs; else timeout -k 10 600 yum -y --setopt=timeout=20 --setopt=retries=1 install audit audit-libs; fi' )
 GCB_REF="$SCRIPT_DIR/gcb_ref_rhel9.json"   # TWGCB-01-012 官方說明文件轉檔（公司內部才有；沒有時第 6 頁只顯示項次）
 FCB_CRON='00 16 * * 1,4 /usr/bin/flock -w 0 /root/cronjob/logs/fcbrhel.lock sh /opt/fcb/fcbrhel.sh > /root/cronjob/logs/fcbrhel.log 2>&1'   # 2.7 排程範本（2026-12-02 測試機實查）；v1.6.23 移到全域給 --fix-item fcbinst 用
-fcb_tgz() {   # v1.6.23：/opt 最新、可信（一般檔、非連結、root 擁有、別人不可寫）的 FCB 安裝包；不可信的不會遮住較舊的可信包
-    local p best=""; shopt -s nullglob
-    for p in /opt/fcb*.tgz /opt/fcb*.tar.gz; do fcb_trusted "$p" || continue; [[ -z $best || $p -nt $best ]] && best=$p; done
-    shopt -u nullglob; [[ -n $best ]] && printf '%s\n' "$best"
-}
+# v1.6.23：/opt 最新、可信的 FCB 安裝包（v1.6.25 改用共用 opt_tgz）
+fcb_tgz() { opt_tgz fcb; }
 # 重跑 FCB：先確認 /opt/fcb 與 fcbrhel.sh 是 root 的、別人不可寫，才以 root 執行
 FCB_RERUN='[ -f /opt/fcb/fcbrhel.sh ] && [ ! -L /opt/fcb/fcbrhel.sh ] && [ "$(stat -c %U /opt/fcb/fcbrhel.sh)" = root ] && [ "$(stat -c %U /opt/fcb)" = root ] && ! stat -c %A /opt/fcb /opt/fcb/fcbrhel.sh | cut -c6,9 | grep -q w && mkdir -p /root/cronjob/logs && /usr/bin/flock -w 0 /root/cronjob/logs/fcbrhel.lock sh /opt/fcb/fcbrhel.sh > /root/cronjob/logs/fcbrhel.log 2>&1'
 F_ID=(); F_ST=(); F_CAT=(); F_NAME=(); F_DESC=(); F_NOTE=(); F_EV=(); FCB_SRC=""; FCB_SUSPECT=""
@@ -1376,7 +1448,8 @@ if [[ $OS_FAMILY == deb ]] && [[ ! -d /opt/fcb ]]; then
     done_item "2.7" "FCB 排程（補充）" NA "Debian 系無 FCB 腳本（fcbrhel 僅 RHEL）" "N/A" ""
 elif [[ ! -f /opt/fcb/fcbrhel.sh ]]; then
     if [[ -n $(fcb_tgz) ]]; then done_item "2.7" "FCB 排程（補充）" FAIL "沒有 /opt/fcb/fcbrhel.sh（/opt 有 $(fcb_tgz)，-F／選單 A 會自己解開裝好）" "腳本在＋有排程＋log 目錄" "bash '$SELF' --fix-item fcbinst"
-    else done_item "2.7" "FCB 排程（補充）" FAIL "沒有 /opt/fcb/fcbrhel.sh，/opt 也沒有 fcb*.tgz" "腳本在＋有排程＋log 目錄" "# 把 fcb.tgz 放到 /opt 後重按 A（或照 SOP STEP 22 解到 /opt，再補 crontab：$FCB_CRON）"; fi
+    elif _pl=$(pkg_local fcb); then done_item "2.7" "FCB 排程（補充）" FAIL "沒有 /opt/fcb/fcbrhel.sh（程式資料夾有 $_pl，-F／選單 A 會自己複製到 /opt 再裝好）" "腳本在＋有排程＋log 目錄" "bash '$SELF' --fix-item fcbinst"
+    else done_item "2.7" "FCB 排程（補充）" FAIL "沒有 /opt/fcb/fcbrhel.sh，/opt 和程式資料夾都沒有可用的 fcb*.tgz$(pkg_hint fcb)" "腳本在＋有排程＋log 目錄" "# 把 fcb.tgz 放到 /opt 或本程式資料夾後重按 A（或照 SOP STEP 22 解到 /opt，再補 crontab：$FCB_CRON）"; fi
 elif ! root_cron_has fcbrhel.sh; then
     done_item "2.7" "FCB 排程（補充）" FAIL "crontab -l 沒有 fcbrhel.sh 排程" "腳本在＋有排程＋log 目錄" "mkdir -p /root/cronjob/logs && (crontab -l 2>/dev/null; echo '$FCB_CRON') | crontab -"
 elif [[ ! -d /root/cronjob/logs ]]; then
@@ -1412,9 +1485,9 @@ rpt_item "2.8" "FCB 最新報告 Non-Compliant（補充）"
         [[ $OS_FAMILY == rhel && $OS_VER != 9 ]] && echo "（注意：本機不是 RHEL 9，FCB 與官方基準都是 RHEL 9 版，指令路徑可能不同，先在測試機驗證）" >> "$RPT"
         n_fail=0; n_exc=0; n_err=0; n_cand=0; failist=""; exclist=""; stale=""
         while IFS= read -r _l || [[ -n $_l ]]; do
-            _l=${_l%$'\r'}; [[ $_l == *";"* ]] || continue
+            _l=${_l%$'\r'}; _l=${_l#$'\xef\xbb\xbf'}; [[ $_l == *";"* ]] || continue
             _id=${_l%%;*}; _id=${_id//[[:space:]]/}
-            if [[ ! $_id =~ ^(TWGCB|FCB)-[0-9A-Za-z-]+$ ]]; then        # 標題列、摘要列略過；看起來像結果卻不是正常項次 → 記異常
+            if [[ ! $_id =~ ^(TWGCB|FCB)-[0-9][0-9A-Za-z-]*$ ]]; then        # 標題列（TWGCB-ID，v1.6.25 U21）、摘要列略過；看起來像結果卻不是正常項次 → 記異常
                 _re=';[[:space:]]*(Non-)?Compliant[[:space:]]*;'
                 [[ $_l =~ $_re ]] && { ((n_err++)); echo "  - [WARN] 無法辨識的項次列：$_l" >> "$RPT"; }
                 continue
@@ -2729,10 +2802,10 @@ fcb_stage() {   # v1.6.19 2.8：重跑 FCB（反映前面的設定）→ 不合�
     (( rc == 0 )) || { echo -e "    ${C_R}重跑 FCB 失敗 rc=$rc（/opt/fcb/fcbrhel.sh 不在或不是 root 專用？）${C_0}"; tail -n 5 "$o" | sed 's/^/    /' >> "$FIXLOG"; return 1; }
     f=$(fcb_latest) || { echo -e "    ${C_R}重跑後找不到本機 FCB 報告${C_0}"; echo "  重跑後找不到本機可信的 FCB 報告（$FCB_REPORT_GLOB）" >> "$FIXLOG"; return 1; }
     while IFS= read -r l || [[ -n $l ]]; do
-        l=${l%$'\r'}; [[ $l == *";"* ]] || continue
+        l=${l%$'\r'}; l=${l#$'\xef\xbb\xbf'}; [[ $l == *";"* ]] || continue
         IFS=';' read -r id st _ nm _ <<<"$l"; id=${id//[[:space:]]/}; st=${st//[[:space:]]/}
         nm=${nm#"${nm%%[![:space:]]*}"}; nm=${nm%"${nm##*[![:space:]]}"}
-        [[ $st == Non-Compliant && $id =~ ^(TWGCB|FCB)-[0-9A-Za-z-]+$ ]] || continue
+        [[ $st == Non-Compliant && $id =~ ^(TWGCB|FCB)-[0-9][0-9A-Za-z-]*$ ]] || continue
         local got=0
         for a in "${!FCB_AUTO_ID[@]}"; do [[ ${FCB_AUTO_ID[$a]} == "$id" ]] && { pre+=("${FCB_AUTO_CMD[$a]}"); got=1; }; done
         if a=$(fcbx_acts "$id" "$nm"); then for a in $a; do [[ " ${acts[*]} " == *" $a "* ]] || acts+=("$a"); done; got=1; fi
@@ -3337,17 +3410,14 @@ fix_item() {
         echo "$SNMP_SVC 起不來，還原設定"; cp -a "$bk$SNMP_CONF" "$SNMP_CONF"; systemctl try-restart "$SNMP_SVC"; return 1 ;;
     fcbinst)   # 2.7（v1.6.23，使用者 12-04：「如果偵測沒有，請他自己解壓縮、自己安裝」）：/opt 的 fcb*.tgz 解到 /opt → 補 log 目錄與 root 排程
         [[ $OS_FAMILY == rhel ]] || { echo "SKIP：不是 RHEL，沒有 FCB 腳本（fcbrhel 只給 RHEL）"; return 3; }
-        local fd=/opt/fcb fx=/opt/fcb/fcbrhel.sh tg lst lsv wd ct ce
+        local fd=/opt/fcb fx=/opt/fcb/fcbrhel.sh tg lst lsv wd ct ce r
         if [[ ! -e $fx && ! -L $fx ]]; then
             [[ -e $fd || -L $fd ]] && { echo "SKIP：FCB 沒裝：$fd 已存在但沒有 fcbrhel.sh，不覆蓋，請人工看"; return 3; }
             [[ -d /opt && ! -L /opt && $(stat -c %U /opt) == root ]] && ! stat -c %A /opt | cut -c6,9 | grep -q w || { echo "SKIP：FCB 沒裝：/opt 不是 root 專用，不解開"; return 3; }
+            if [[ -z $(fcb_tgz) ]]; then r=0; pkg_stage fcb fcb_tgz_ok || r=$?; (( r == 2 )) && return 1; (( r == 3 )) && return 3; fi   # v1.6.25 U20：/opt 沒有可信包 → 從程式資料夾複製
             tg=$(fcb_tgz)
-            [[ -n $tg ]] || { echo "SKIP：FCB 沒裝：/opt 找不到 root 擁有、別人不可寫的 fcb*.tgz（新機範本應該有；放進 /opt 後重按 A）"; return 3; }
-            lsv=$(LC_ALL=C tar -tvzf "$tg" 2>/dev/null) || { echo "$tg 解不開（壞檔？）"; return 1; }
-            lst=$(LC_ALL=C tar -tzf "$tg" 2>/dev/null) || { echo "$tg 解不開（壞檔？）"; return 1; }
-            if grep -Eq '^[^-d]' <<<"$lsv" || grep -Evq '^(\./)?fcb(/|$)' <<<"$lst" || grep -Eq '(^|/)\.\.(/|$)' <<<"$lst" \
-               || ! grep -Eq '^d.* (\./)?fcb/?$' <<<"$lsv" || ! grep -Eq '^-.* (\./)?fcb/fcbrhel\.sh$' <<<"$lsv"; then
-                echo "SKIP：FCB 沒裝：$tg 內容不對（要只有 fcb/ 資料夾的一般檔、要有 fcb/fcbrhel.sh、不可有連結或 ..），不解開"; return 3; fi
+            [[ -n $tg ]] || { echo "SKIP：FCB 沒裝：/opt 和程式資料夾都找不到 root 擁有、別人不可寫的 fcb*.tgz（新機範本應該有；放進其中一處後重按 A）$(pkg_hint fcb)"; return 3; }
+            r=0; fcb_tgz_ok "$tg" || r=$?; (( r )) && return "$r"   # v1.6.25：驗證規則抽成 fcb_tgz_ok（跟複製前用同一份）
             wd=$(umask 077; mktemp -d /opt/.golive_fcb_XXXXXX) || { echo "建不了暫存資料夾"; return 1; }
             if ! tar -xzf "$tg" -C "$wd" --no-same-owner --no-same-permissions || [[ ! -d $wd/fcb || -L $wd/fcb || ! -f $wd/fcb/fcbrhel.sh ]] \
                || ! chown -R root:root "$wd/fcb" || ! chmod -R go-w,a-s "$wd/fcb" || ! chmod 755 "$wd/fcb" || ! mv -nT "$wd/fcb" "$fd" || [[ ! -f $fx ]]; then
@@ -3370,13 +3440,14 @@ fix_item() {
         [[ $SM_CODE == timeout || $SM_CODE == err ]] && { echo "$SM_WHY；已有註冊憑證，不重跑註冊（請確認網路／DNS 能連到 Satellite）"; return 1; }
         [[ -n ${GL_SAT_TIMEDOUT:-} ]] && { echo "SKIP：Satellite 註冊在選單前面已跑滿 25 分鐘逾時，這次不重跑（紀錄 /var/log/golive_satellite_*.log）"; return 3; }
         local sd=/opt/register_satellite sx=/opt/register_satellite/register_satellite.sh tg lg r
-        if [[ ! -e $sx ]]; then
-            tg=$(ls -1t /opt/register_satellite*.tgz /opt/register_satellite*.tar.gz 2>/dev/null | head -n 1)
-            [[ -n $tg ]] || { echo "SKIP：Satellite 沒註冊：/opt 找不到 register_satellite*.tgz（新機範本應該有；放進 /opt 後重按 A）"; return 3; }
+        if [[ ! -e $sx && ! -L $sx ]]; then
+            [[ -e $sd || -L $sd ]] && { echo "SKIP：Satellite 沒註冊：$sd 已存在但沒有 register_satellite.sh，請人工看"; return 3; }   # v1.6.25：先擋，才不會白複製含 token 的包
+            [[ -d /opt && ! -L /opt ]] && dir_rootonly /opt || { echo "SKIP：Satellite 沒註冊：/opt 不是 root 專用，不解開"; return 3; }
+            r=0; pkg_stage register_satellite sat_tgz_ok || r=$?; (( r == 2 )) && return 1; (( r == 3 )) && return 3   # v1.6.25 U20：/opt 沒有可信包才從程式資料夾複製
+            tg=$(opt_tgz register_satellite)   # v1.6.25：只挑可信的（不可信的較新包不會遮住）
+            [[ -n $tg ]] || { echo "SKIP：Satellite 沒註冊：/opt 和程式資料夾都找不到 root 擁有、別人不可寫的 register_satellite*.tgz（新機範本應該有；放進其中一處後重按 A）$(pkg_hint register_satellite)"; return 3; }
             fcb_trusted "$tg" || { echo "SKIP：Satellite 沒註冊：$tg 不是 root 擁有或別人可寫，不解開"; return 3; }
-            x=$(tar -tvzf "$tg" 2>/dev/null) || { echo "$tg 解不開（壞檔？）"; return 1; }
-            if grep -Eq '^[lh]' <<<"$x" || tar -tzf "$tg" | grep -Evq '^(\./)?register_satellite(/|$)' || tar -tzf "$tg" | grep -Eq '(^|/)\.\.(/|$)'; then
-                echo "SKIP：Satellite 沒註冊：$tg 裡面不是只有 register_satellite/ 資料夾（或有連結、..），不解開"; return 3; fi
+            r=0; sat_tgz_ok "$tg" || r=$?; (( r )) && return "$r"   # v1.6.25：驗證規則抽成 sat_tgz_ok（跟複製前用同一份）
             [[ -e $sd ]] && { echo "SKIP：Satellite 沒註冊：$sd 已存在但沒有 register_satellite.sh，請人工看"; return 3; }
             tar -xzf "$tg" -C /opt --no-same-owner --no-same-permissions || { echo "解開 $tg 失敗"; return 1; }
             chown -R root:root "$sd"; echo "已解開 $tg → $sd"
