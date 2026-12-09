@@ -11,6 +11,11 @@ fi
 unset GL_BASH_REEXEC
 # ============================================================
 # 伺服器上線前檢查 v1.6.21（測試版）
+#   v1.6.24 2026-12-09（007T 交機後使用者：「修好 script，等等我們再來一遍」）：
+#                      ①U16 RHEL 8 公司 FCB 6 條自動修（--fix-item fcb8：0007 攝影機、0008 IEEE1394、0009 藍牙 → modprobe；0016 Ctrl+Alt+Del、0020 登入警語 → dconf；
+#                        0019 sudo 用本人密碼 → /etc/sudoers.d/99-stig-password-policy，visudo 驗過才放）。只做 RHEL 8；各自先備份、可重跑、改完驗證
+#                      ②U18 本機光碟來源（baseurl=file://）啟用但沒掛 → 先停用該 repo（--fix-item localrepo，備份 .repo），不然 dnf 全部失敗；1.20 多查 dstat（RHEL 8/9）
+#                      ③單獨執行沒給 -e、conf 沒 GOLIVE_ENV 時，先用本機網段（SITE_MAP 第三欄）判正式／測試，判不出來才問（跟選單 A 同規則）
 #   v1.6.23 2026-12-07（007T）：③2.7 沒有 /opt/fcb/fcbrhel.sh 但 /opt 有 fcb*.tgz → -F／選單 A 自己解開（只收 fcb/ 底下、無連結／..／裝置檔、
 #                      tgz 要 root 擁有別人不可寫）、補 /root/cronjob/logs 與 root 排程（--fix-item fcbinst），再接 2.8 FCB 流程（使用者 12-04 定）
 #                      ⑤1.16 報告不再另外直接跑 subscription-manager status（沒逾時，沒註冊時選單 4 停在 1.16 兩分多，007T 12-07）
@@ -122,7 +127,7 @@ unset GL_BASH_REEXEC
 # ============================================================
 
 # 不用 set -o pipefail：本腳本大量 `cmd | grep -q`，pipefail 會因 SIGPIPE 間歇誤判（v1.2 拿掉）
-GL_VER="1.6.23"                     # 版號（標題、報告都用這個）
+GL_VER="1.6.24"                     # 版號（標題、報告都用這個）
 umask 077
 if [[ $EUID -ne 0 ]]; then echo "請用 root 執行"; exit 1; fi
 
@@ -379,7 +384,7 @@ if [[ $OS_FAMILY == deb ]]; then
     BASHRC="/etc/bash.bashrc"; PKGS="$PKGS_DEB"; SNMP_SVC="snmpd"; CHRONY_SVC="chrony"
     CHRONY_CONF="/etc/chrony/chrony.conf"; PKG_INSTALL="apt-get install -y"; PKG_RUN="timeout -k 10 $PKG_TIMEOUT apt-get install -y"
 else
-    BASHRC="/etc/bashrc"; PKGS="$PKGS_RHEL"; SNMP_SVC="snmpd"; CHRONY_SVC="chronyd"
+    BASHRC="/etc/bashrc"; PKGS="$PKGS_RHEL"; [[ $OS_VER == 8 || $OS_VER == 9 ]] && PKGS+=" dstat"; SNMP_SVC="snmpd"; CHRONY_SVC="chronyd"
     CHRONY_CONF="/etc/chrony.conf"; PKG_INSTALL="dnf install -y"; PKG_RUN="timeout -k 10 $PKG_TIMEOUT dnf install -y --setopt=timeout=20 --setopt=retries=1"
 fi
 SNMP_CONF="/etc/snmp/snmpd.conf"
@@ -444,7 +449,7 @@ svc_active()  { systemctl is-active --quiet "$1" 2>/dev/null; }
 svc_enabled() { systemctl is-enabled --quiet "$1" 2>/dev/null; }
 pkg_ok() {
     if [[ $OS_FAMILY == deb ]]; then dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'install ok installed'
-    else rpm -q "$1" >/dev/null 2>&1; fi
+    else rpm -q "$1" >/dev/null 2>&1 || rpm -q --whatprovides "$1" >/dev/null 2>&1; fi   # v1.6.24：dstat 在 RHEL 8/9 由 pcp-system-tools 提供
 }
 SSH_WEAK_RE='3des|arcfour|rc4|blowfish|cast128|-cbc|hmac-md5|diffie-hellman-group1-|group-exchange-sha1'   # 3.1 檢查與自動設定共用
 ssh_weak_of() { grep -E '^(ciphers|macs|kexalgorithms) ' <<<"$1" | cut -d' ' -f2 | tr ',' '\n' | grep -Ei "$SSH_WEAK_RE" | sort -u | xargs; }
@@ -1453,11 +1458,13 @@ rpt_item "2.8" "FCB 最新報告 Non-Compliant（補充）"
         elif (( ${#F_ID[@]} < FCB_MIN_ITEMS )); then
             done_item "2.8" "FCB 報告（補充）" FAIL "報告只有 ${#F_ID[@]} 項（少於 $FCB_MIN_ITEMS，可能殘缺）" "完整報告" "$FCB_RERUN"
         elif (( n_fail > 0 )); then
-            local _fx="" _fi _fa _fn=""   # 有已知修法的不合格項次 → -F 自動修再重跑 FCB；其他列人工
+            local _fx="" _fi _fa _fn="" _f8=""   # 有已知修法的不合格項次 → -F 自動修再重跑 FCB；其他列人工
             for _fi in "${!F_ID[@]}"; do
                 [[ ${F_ST[$_fi]} == FAIL ]] || continue
                 for _fa in "${!FCB_AUTO_ID[@]}"; do [[ ${FCB_AUTO_ID[$_fa]} == "${F_ID[$_fi]}" ]] && { _fx+="${FCB_AUTO_CMD[$_fa]} ; "; _fn+="${F_ID[$_fi]} "; }; done
+                fcb8_has "${F_ID[$_fi]}" && [[ " $_f8" != *" ${F_ID[$_fi]##*-} "* ]] && { _f8+="${F_ID[$_fi]##*-} "; _fn+="${F_ID[$_fi]} "; }   # v1.6.24 U16
             done
+            [[ -n $_f8 ]] && _fx+="bash '$SELF' --fix-item fcb8 ${_f8% } ; "
             if [[ -n $_fx ]]; then
                 done_item "2.8" "FCB 報告（補充）" FAIL "$_sum：$failist${exclist:+；生效例外：$exclist}；可自動修：${_fn% }" "不合格 0（已核准例外除外）" "$_fx$FCB_RERUN"
             else
@@ -2712,7 +2719,7 @@ fcb_latest() {   # 本機可信、最新的 FCB 報告（規則同 2.8：root �
     [[ -n $out ]] && printf '%s\n' "$out"
 }
 fcb_stage() {   # v1.6.19 2.8：重跑 FCB（反映前面的設定）→ 不合格項對照自動修表逐項修 → 再重跑 FCB。回傳 0＝沒有失敗
-    local o=$1/fcb.out rc f l id st nm a acts=() pre=() hit="" nofix="" bad=0
+    local o=$1/fcb.out rc f l id st nm a acts=() pre=() f8=() hit="" nofix="" bad=0
     if [[ ! -f /opt/fcb/fcbrhel.sh ]]; then   # 缺資料＝跳過（不算失敗），原因列報告最上面
         echo -e "    ${C_Y}跳過：沒有 /opt/fcb/fcbrhel.sh（新機範本應該有 fcb.tgz，照 SOP 2.7 解開後重按 A）${C_0}"
         A_NOTES+=("FCB 沒自動修：沒有 /opt/fcb/fcbrhel.sh（照 SOP 2.7 解開 fcb.tgz 後重按 A）"); echo "[跳過] 2.8 FCB：沒有 /opt/fcb/fcbrhel.sh" >> "$FIXLOG"; return 3; fi
@@ -2729,6 +2736,7 @@ fcb_stage() {   # v1.6.19 2.8：重跑 FCB（反映前面的設定）→ 不合�
         local got=0
         for a in "${!FCB_AUTO_ID[@]}"; do [[ ${FCB_AUTO_ID[$a]} == "$id" ]] && { pre+=("${FCB_AUTO_CMD[$a]}"); got=1; }; done
         if a=$(fcbx_acts "$id" "$nm"); then for a in $a; do [[ " ${acts[*]} " == *" $a "* ]] || acts+=("$a"); done; got=1; fi
+        fcb8_has "$id" && { [[ " ${f8[*]} " == *" ${id##*-} "* ]] || f8+=("${id##*-}"); got=1; }   # v1.6.24 U16：RHEL 8 公司 FCB 6 條
         if (( got )); then hit+="$id "; else nofix+="$id "; fi
     done < "$f"
     echo "  FCB 報告 $f：可自動修 $(wc -w <<<"$hit") 項${hit:+（${hit% }）}；不在自動修清單 $(wc -w <<<"$nofix") 項（照 HTML 第 6 頁人工改）" >> "$FIXLOG"
@@ -2739,6 +2747,11 @@ fcb_stage() {   # v1.6.19 2.8：重跑 FCB（反映前面的設定）→ 不合�
         { echo "[$( ((rc==0)) && echo 完成 || echo "失敗 rc=$rc")] FCB 已知修法"; echo "  # $a"; tail -n 5 "$o" | sed 's/^/    /'; } >> "$FIXLOG"
         (( rc == 0 )) || bad=1
     done
+    if (( ${#f8[@]} )); then
+        rc=0; timeout 600 bash "$SELF" --fix-item fcb8 "${f8[@]}" </dev/null >"$o" 2>&1 || rc=$?
+        { echo "[$( ((rc==0)) && echo 完成 || echo "有失敗 rc=$rc")] FCB RHEL 8 公司項（${f8[*]}）"; sed 's/^/    /' "$o" | tail -n 40; } >> "$FIXLOG"
+        (( rc == 0 )) || bad=1
+    fi
     if (( ${#acts[@]} )); then
         rc=0; timeout 1800 bash "$SELF" --fix-item fcb "${acts[@]}" </dev/null >"$o" 2>&1 || rc=$?
         { echo "[$( ((rc==0)) && echo 完成 || echo "有失敗 rc=$rc")] FCB 逐項（權限／模組／網路參數）"; sed 's/^/    /' "$o" | tail -n 60; } >> "$FIXLOG"
@@ -2774,6 +2787,8 @@ run_fix() {   # $1 = yes 不問／auto 選單 A（不問＋EDR 直接裝＋沒�
         t_cmd+=("$cmd"); t_id+=("${R_ID[$i]} ${R_DESC[$i]}"); t_pr+=("$(fix_prio "${R_ID[$i]}")")
     done
     [[ -n ${HOSTS_FIX:-} ]] && { t_cmd+=("$HOSTS_FIX"); t_id+=("SOP STEP 01 /etc/hosts 補一行：$HOSTS_LINE"); t_pr+=(0); }
+    if [[ $OS_FAMILY == rhel ]] && local_repo_bad | grep -q .; then   # v1.6.24 U18：光碟來源沒掛 → 先停用，Satellite 註冊、裝套件才不會被它拖垮
+        t_cmd+=("bash '$SELF' --fix-item localrepo"); t_id+=("停用沒掛載的本機光碟來源：$(local_repo_bad | cut -d'|' -f2 | paste -sd'、' -)（dnf 才不會整個失敗）"); t_pr+=(0); fi
     if [[ -n $AUTO ]]; then   # root 密碼（使用者 12-04 定只在選單 A 做）：環境判斷不出來就傳 UNKNOWN，由 --fix-item 跳過並寫報告
         t_cmd+=("bash '$SELF' --fix-item rootpw $( [[ -z ${GL_ENV_GUESSED:-}${GL_A_NOENV:-} ]] && echo "$GOLIVE_ENV" || echo UNKNOWN )")
         t_id+=("root 密碼設成 golive_site.conf 的$( [[ -n ${GL_ENV_GUESSED:-} ]] && echo "（環境判斷不出來，會跳過）" || { [[ $GOLIVE_ENV == UAT ]] && echo 測試機 || echo 正式機; } )密碼（值不顯示）"); t_pr+=(5)
@@ -2804,7 +2819,7 @@ run_fix() {   # $1 = yes 不問／auto 選單 A（不問＋EDR 直接裝＋沒�
     local BK="/root/golive_backup_$(date +%Y%m%d_%H%M%S)" f
     mkdir -p "$BK" && chmod 700 "$BK" || { echo "建不了備份資料夾 $BK，中止，什麼都沒改"; return 2; }
     for f in "$CHRONY_CONF" /etc/chrony.d /etc/rsyslog.conf /etc/rsyslog.d "$SNMP_CONF" "$BASHRC" /etc/apt/apt.conf.d /etc/profile.d /etc/logrotate.d /etc/hosts /etc/systemd/system.conf /etc/resolv.conf /etc/NetworkManager/conf.d /etc/selinux/config /etc/sudoers /etc/sudoers.d /etc/postfix/main.cf \
-             /etc/ssh/sshd_config /etc/sysconfig/sshd /etc/modprobe.d /etc/sysctl.conf /etc/sysctl.d; do
+             /etc/ssh/sshd_config /etc/sysconfig/sshd /etc/modprobe.d /etc/sysctl.conf /etc/sysctl.d /etc/dconf/db/local.d /etc/yum.repos.d; do
         [[ -e $f ]] || continue
         cp -a --parents "$f" "$BK/" || { echo "備份 $f 失敗（磁碟滿？），中止，什麼都沒改"; return 2; }
     done
@@ -3088,6 +3103,102 @@ fcb_act() {   # 做一個動作：先備份、改、驗證，沒過就還原。�
 fcb_act_raw_own()  { local c; c=$(stat -c '%U:%G' "$1"); [[ $c == "$2:$3" ]] && return 0; chown "$2:$3" "$1" && echo "  ✓ $1 擁有者 $c → $2:$3（還原：chown $c $1）" || { echo "  ✗ $1 擁有者改不了"; return 1; }; }
 fcb_act_raw_mode() { local c n; c=$(stat -c %a "$1"); n=$(printf '%o' $(( 8#$c & 8#$2 ))); [[ $n == "$c" ]] && return 0; chmod "$n" "$1" && echo "  ✓ $1 權限 $c → $n（還原：chmod $c $1）" || { echo "  ✗ $1 權限改不了"; return 1; }; }
 
+# ---------- v1.6.24 U16：RHEL 8 公司 FCB 6 條（判定照 /opt/fcb/FCB-01-002_RHEL/FCB-01-002-00{07,08,09,16,19,20}.sh；12-09 007T 手動這樣改 6 條全 Compliant）----------
+#   本檔全域 umask 077：這裡新建的目錄／檔一律明講 755／644／440，不然 gdm、一般使用者讀不到（檢核 12-09）
+FCB8_IDS=" 0007 0008 0009 0016 0019 0020 "
+fcb8_has() { [[ $OS_FAMILY == rhel && $OS_VER == 8 && $1 == FCB-01-002-* && $FCB8_IDS == *" ${1##*-} "* ]]; }
+fcb8_restore() {   # $1 檔：從 FCB8_BK 還原；備份裡沒有＝原本不存在 → 刪掉
+    if [[ -n ${FCB8_BK:-} && -e $FCB8_BK$1 ]]; then cp -a "$FCB8_BK$1" "$1"; else rm -f "$1"; fi
+    command -v restorecon >/dev/null && [[ -e $1 ]] && restorecon "$1" 2>/dev/null; return 0
+}
+fcb8_regular() {   # 不存在，或是一般檔（不是連結、目錄、裝置）才改
+    [[ ! -e $1 && ! -L $1 ]] && return 0
+    [[ -f $1 && ! -L $1 ]] || { echo "  ✗ $1 不是一般檔（連結／目錄／裝置），不改"; return 1; }
+}
+fcb8_line() {   # $1 檔 $2 整行：已有一模一樣的行就不加；檔尾沒換行先補
+    local f=$1 l=$2
+    fcb8_regular "$f" || return 1
+    grep -qxF -- "$l" "$f" 2>/dev/null && return 0
+    { [[ ! -s $f || -z $(tail -c1 "$f") ]] || echo >> "$f"; } && printf '%s\n' "$l" >> "$f" && chmod 644 "$f" || return 1
+    command -v restorecon >/dev/null && restorecon "$f" 2>/dev/null; return 0
+}
+fcb8_ini() {   # $1 檔 $2 段落名 $3 key $4 value [$5=keep：key 已有就不改值]。段落沒有就加在檔尾；key 有就改值，沒有就加在段落最後；同名段落重複時每段都改
+    local f=$1 d=${1%/*} t in
+    fcb8_regular "$f" || return 1
+    [[ -d $d ]] || { ( umask 022; mkdir -p "$d" ) && { command -v restorecon >/dev/null && restorecon -R "$d" 2>/dev/null; :; }; } || { echo "  ✗ 建不了 $d"; return 1; }
+    in=$f; [[ -e $f ]] || in=/dev/null
+    t=$(mktemp "$d/.golive_ini.XXXX") || return 1
+    awk -v s="[$2]" -v k="$3" -v v="$4" -v keep="${5:-}" '
+        function flush() { if (insec && !done) print k "=" v; done = 1 }
+        { line = $0; sub(/\r$/, "", line); t = line; gsub(/^[ \t]+|[ \t]+$/, "", t) }
+        t ~ /^\[/ { if (insec) flush(); insec = (t == s); if (insec) { seen = 1; done = 0; print s } else print line; next }
+        insec && index(t, k) == 1 && substr(t, length(k) + 1) ~ /^[ \t]*=/ { if (!done) { print (keep == "keep" ? t : k "=" v); done = 1 }; next }
+        { print line }
+        END { if (insec) flush(); if (!seen) { print s; print k "=" v } }' "$in" > "$t" \
+      && chmod 644 "$t" && mv -f "$t" "$f" || { rm -f "$t"; echo "  ✗ $f 寫不進去"; return 1; }
+    command -v restorecon >/dev/null && restorecon "$f" 2>/dev/null; return 0
+}
+fcb8_one() {   # 修一條並驗證；沒過就把這一條動到的檔還原。印一行結果
+    local f t want cur x
+    case $1 in
+    0007) f=/etc/modprobe.d/blacklist.conf
+        fcb8_line "$f" "blacklist uvcvideo" && grep -qx 'blacklist uvcvideo' "$f" && { echo "  ✓ 0007 攝影機（uvcvideo）停用：$f"; return 0; } ;;
+    0008) f=/etc/modprobe.d/blacklist.conf
+        fcb8_line "$f" "install firewire-core /bin/false" && fcb8_line "$f" "blacklist firewire-core" \
+          && grep -qx 'install firewire-core /bin/false' "$f" && grep -qx 'blacklist firewire-core' "$f" && { echo "  ✓ 0008 IEEE1394（firewire-core）停用：$f"; return 0; } ;;
+    0009) f=/etc/modprobe.d/bluetooth.conf
+        fcb8_line "$f" "install bluetooth /bin/false" && grep -qx 'install bluetooth /bin/false' "$f" && { echo "  ✓ 0009 藍牙停用：$f"; return 0; } ;;
+    0016) f=/etc/dconf/db/local.d/00-disable-CAD
+        fcb8_ini "$f" org/gnome/settings-daemon/plugins/media-keys logout "''" \
+          && grep -qxF '[org/gnome/settings-daemon/plugins/media-keys]' "$f" && grep -qxF "logout=''" "$f" && { echo "  ✓ 0016 GUI 停用 Ctrl+Alt+Del：$f"; return 0; } ;;
+    0020) f=/etc/dconf/db/local.d/01-banner-message
+        fcb8_ini "$f" org/gnome/login-screen banner-message-enable true && fcb8_ini "$f" org/gnome/login-screen banner-message-text "'Authorized use only'" keep \
+          && grep -qxF '[org/gnome/login-screen]' "$f" && grep -qxF 'banner-message-enable=true' "$f" && { echo "  ✓ 0020 GNOME 登入警語：$f"; return 0; } ;;
+    0019) f=/etc/sudoers.d/99-stig-password-policy; want=$'Defaults !targetpw\nDefaults !rootpw\nDefaults !runaspw'
+        fcb8_regular "$f" || return 1
+        cur=$(grep -Ev '^[[:space:]]*(#|$)' "$f" 2>/dev/null)
+        x=$(grep -Ev '^[[:space:]]*Defaults[[:space:]]+!?(targetpw|rootpw|runaspw)[[:space:]]*$' <<<"$cur" | grep -v '^$')
+        [[ -n $x ]] && { echo "  ✗ 0019 $f 裡有這三行以外的 sudo 規則（$(head -n 1 <<<"$x")…），不覆蓋，請人工合併"; return 1; }
+        if [[ $cur == "$want" ]]; then
+            [[ $(stat -c '%a %U %G' "$f") == '440 root root' ]] || { chown root:root "$f" && chmod 440 "$f" || { echo "  ✗ 0019 $f 權限改不成 root 440"; return 1; }; }
+            visudo -c >/dev/null 2>&1 && { echo "  ✓ 0019 sudo 用本人密碼：$f 已符合（root 440，visudo -c 通過）"; return 0; }
+            echo "  ✗ 0019 $f 內容符合，但整體 visudo -c 沒過（別的 sudoers 檔有問題），請人工看"; return 1
+        fi
+        # 暫存檔放同目錄、檔名有「.」（sudo 不讀含點的檔）→ 驗過才 mv，同一檔案系統是原子換上
+        t=$(mktemp /etc/sudoers.d/.golive_stig.XXXX) || { echo "  ✗ 0019 建不了暫存檔"; return 1; }
+        if printf '%s\n' "$want" > "$t" && chown root:root "$t" && chmod 440 "$t" \
+           && [[ $(grep -Ev '^[[:space:]]*(#|$)' "$t") == "$want" ]] && visudo -cf "$t" >/dev/null 2>&1; then :
+        else rm -f "$t"; echo "  ✗ 0019 新內容寫不進暫存檔或 visudo 驗證沒過（磁碟滿？），沒放上去"; return 1; fi
+        mv -f "$t" "$f" || { rm -f "$t"; echo "  ✗ 0019 放不上 $f"; return 1; }
+        command -v restorecon >/dev/null && restorecon "$f" 2>/dev/null
+        if [[ $(grep -Ev '^[[:space:]]*(#|$)' "$f") == "$want" ]] && visudo -c >/dev/null 2>&1; then echo "  ✓ 0019 sudo 用本人密碼：$f（三行 Defaults；visudo -c 通過）"; return 0; fi
+        fcb8_restore "$f"; echo "  ✗ 0019 放上去後驗證沒過，已還原"; return 1 ;;
+    *) echo "  ✗ $1 不在 RHEL 8 自動修清單（$FCB8_IDS）"; return 1 ;;
+    esac
+    [[ -L $f || ( -e $f && ! -f $f ) ]] && return 1   # 不是一般檔：上面已講原因，什麼都沒改，不還原
+    [[ $1 == 0016 || $1 == 0020 || $1 == 0009 || ( $1 == 0007 && " ${FCB8_DONE:-} " != *" 0008 "* ) || ( $1 == 0008 && " ${FCB8_DONE:-} " != *" 0007 "* ) ]] && fcb8_restore "$f"   # blacklist.conf 兩條共用：另一條已成功就不還原
+    echo "  ✗ $1 改完驗證沒過（$f$( [[ -e $f ]] && echo "，已還原" )）"; return 1
+}
+# ---------- v1.6.24 U18：本機光碟來源啟用但路徑不在或是空的 → 印「檔|repo id|路徑」（判定同選單 a_media_check）----------
+#   保守（檢核 12-09）：只認單一個 file:// 路徑；有 $變數、多個網址、續行、同段另有 mirrorlist／metalink 的一律不算（不自動停用）
+local_repo_bad() {
+    local d=/etc/yum.repos.d id p f
+    [[ -d $d ]] || return 0
+    while IFS='|' read -r f id p; do
+        [[ -d $p && -n $(ls -A "$p" 2>/dev/null) ]] || printf '%s|%s|%s\n' "$f" "$id" "$p"
+    done < <(awk '
+        function out() { if (id != "" && en && !odd && url ~ /^file:\/\// && url !~ /[$ ,]/) { u = url; sub(/^file:\/\/(localhost)?/, "", u); if (u ~ /^\//) print FN "|" id "|" u } }
+        FNR == 1 { out(); id = ""; FN = FILENAME }
+        { t = $0; sub(/\r$/, "", t); lt = tolower(t) }
+        t ~ /^[ \t]*\[/ { out(); id = t; gsub(/^[ \t]*\[[ \t]*|[ \t]*\][ \t]*$/, "", id); en = 1; url = ""; odd = 0; inurl = 0; next }
+        lt ~ /^[ \t]*(mirrorlist|metalink)[ \t]*=/ { odd = 1; inurl = 0; next }
+        lt ~ /^[ \t]*enabled[ \t]*=/ { v = lt; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v); en = (v == "1" || v == "yes" || v == "true"); inurl = 0; next }
+        lt ~ /^[ \t]*baseurl[ \t]*=/ { v = t; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v); url = v; inurl = 1; next }
+        inurl && t ~ /^[ \t]+[^ \t]/ { odd = 1; next }
+        { inurl = 0 }
+        END { out() }' "$d"/*.repo 2>/dev/null)
+}
+
 fix_bk() {   # $1 項目名，其餘＝要備份的路徑；印出備份資料夾
     local d="/root/golive_backup_fix_$1_$(date +%Y%m%d_%H%M%S)_$$_$RANDOM" p; shift
     mkdir -p "$d" && chmod 700 "$d" || return 1
@@ -3352,6 +3463,43 @@ fix_item() {
         if ! root_pw_mark; then   # 沒紀錄＝之後判斷不出是誰改的 → 寧可還原，狀態一致
             echo "紀錄檔沒寫成，還原 /etc/shadow（root 密碼回到原本）"; cp -a "$bk/etc/shadow" /etc/shadow; command -v restorecon >/dev/null && restorecon /etc/shadow 2>/dev/null; return 1; fi
         echo "root 密碼已設成${zn}的設定值（值不顯示；上線後請照規定改掉）"; return 0 ;;
+    fcb8)   # 2.8（v1.6.24 U16）RHEL 8 公司 FCB 6 條；參數＝項次末四碼（沒給＝6 條全做）
+        [[ $OS_FAMILY == rhel && $OS_VER == 8 ]] || { echo "SKIP：RHEL 8 公司 FCB 自動修只做 RHEL 8（本機 $OS_TYPE $OS_FULLVER）"; return 3; }
+        shift; (( $# )) || set -- $FCB8_IDS
+        local i n_ok=0 n_bad=0 FCB8_BK need_dconf=0
+        for i in "$@"; do [[ $FCB8_IDS == *" $i "* ]] || { echo "不在 RHEL 8 自動修清單：$i（只接受$FCB8_IDS）"; return 2; }; done
+        FCB8_BK=$(fix_bk fcb8 /etc/modprobe.d/blacklist.conf /etc/modprobe.d/bluetooth.conf /etc/dconf/db/local.d /etc/sudoers.d/99-stig-password-policy) || { echo "備份失敗（磁碟滿？），什麼都沒改"; return 1; }
+        echo "已備份到 $FCB8_BK（新建的檔備份裡沒有，還原時刪掉即可）"
+        local FCB8_DONE="" seen=" "
+        for i in "$@"; do
+            [[ $seen == *" $i "* ]] && continue; seen+="$i "
+            if fcb8_one "$i"; then ((n_ok++)); FCB8_DONE+=" $i"; else ((n_bad++)); fi
+            [[ $i == 0016 || $i == 0020 ]] && need_dconf=1
+        done
+        if (( need_dconf )) && command -v dconf >/dev/null; then ( umask 022; dconf update ) 2>/dev/null && echo "  dconf update 完成" || echo "  （dconf update 失敗，GUI 重開機後生效；FCB 只看設定檔，不影響判定）"; fi
+        echo "RHEL 8 FCB：完成 $n_ok、失敗 $n_bad（模組黑名單重開機後完全生效）"; (( n_bad == 0 )) ;;
+    localrepo)   # v1.6.24 U18：本機光碟來源啟用但沒掛 → 該段改 enabled=0（先備份 .repo；任何一步失敗全部還原）；之後要用光碟：掛上後把 enabled 改回 1
+        [[ $OS_FAMILY == rhel ]] || { echo "不是 RHEL，不用處理"; return 0; }
+        local bad f id p lst="" files=() t
+        bad=$(local_repo_bad); [[ -n $bad ]] || { echo "沒有「啟用但沒掛載」的本機光碟來源"; return 0; }
+        while IFS='|' read -r f id p; do [[ " ${files[*]} " == *" $f "* ]] || files+=("$f"); done <<<"$bad"
+        for f in "${files[@]}"; do [[ -f $f && ! -L $f ]] || { echo "$f 不是一般檔，不改"; return 2; }; done
+        bk=$(fix_bk localrepo "${files[@]}") || { echo "備份失敗，什麼都沒改"; return 1; }; echo "已備份到 $bk"
+        lr_undo() { local x; for x in "${files[@]}"; do cp -a "$bk$x" "$x"; done; command -v restorecon >/dev/null && restorecon "${files[@]}" 2>/dev/null; rm -f /etc/yum.repos.d/*.repo.golive.*; }
+        while IFS='|' read -r f id p; do
+            t=$(mktemp "$f.golive.XXXX") || { lr_undo; echo "建不了暫存檔，已全部還原"; return 1; }
+            awk -v id="$id" '
+                { line = $0; t = line; sub(/\r$/, "", t); gsub(/^[ \t]+|[ \t]+$/, "", t) }
+                t ~ /^\[/ { if (insec && !done) print "enabled=0"; s = t; gsub(/^\[[ \t]*|[ \t]*\]$/, "", s); insec = (s == id); done = 0; print line; next }
+                insec && tolower(t) ~ /^enabled[ \t]*=/ { if (!done) { print "enabled=0"; done = 1 }; next }
+                { print line }
+                END { if (insec && !done) print "enabled=0" }' "$f" > "$t" && chmod --reference="$f" "$t" && chown --reference="$f" "$t" && mv -f "$t" "$f" \
+              || { rm -f "$t"; lr_undo; echo "改不了 $f，已全部還原"; return 1; }
+            lst+="${lst:+、}$id（$p）"
+        done <<<"$bad"
+        command -v restorecon >/dev/null && restorecon "${files[@]}" 2>/dev/null
+        if [[ -n $(local_repo_bad) ]]; then lr_undo; echo "停用後再查還有沒掛載的來源，已全部還原（備份 $bk）"; return 1; fi
+        echo "已停用沒掛載的本機光碟來源：$lst（之後要用光碟：掛上再把 enabled 改回 1；原檔在 $bk）"; return 0 ;;
     fcb)   # 2.8（v1.6.19）FCB 逐項自動修第一批：參數＝fcb_actions 對照表的動作；每個動作先備份、改完驗證、沒過就還原
         shift; local a n_ok=0 n_bad=0 FCB_TMP
         (( $# )) || { echo "沒有要修的 FCB 項目"; return 0; }
@@ -3365,7 +3513,7 @@ fix_item() {
         done
         [[ $FCB_TMP == /tmp/golive_fcb_* ]] && rm -r -f -- "$FCB_TMP"
         echo "FCB 逐項：完成 $n_ok、失敗 $n_bad"; (( n_bad == 0 )) ;;
-    *) echo "未知項目 $1（dns|firewall|selinux|sysacct|mail|snmp-public|telnet|snmp|satellite|ssh|rootpw|fcb|fcbinst）"; return 2 ;;
+    *) echo "未知項目 $1（dns|firewall|selinux|sysacct|mail|snmp-public|telnet|snmp|satellite|ssh|rootpw|fcb|fcbinst|fcb8|localrepo）"; return 2 ;;
     esac
 }
 if [[ $1 == --fix-item ]]; then [[ $EUID -eq 0 ]] || { echo "--fix-item 要 root"; exit 2; }; fix_item "${@:2}"; exit $?; fi   # v1.6.19：原本只傳 $2，sysacct PROD 的 PROD 收不到
@@ -3399,6 +3547,10 @@ if [[ $1 == -F || $1 == --fix ]] && [[ " ${*:2} " == *" --auto "* ]]; then   # -
     fi
 fi
 if [[ $1 != -h && $1 != --help && $1 != -s && $1 != --sitecheck ]]; then
+    if [[ -z $GOLIVE_ENV ]]; then   # v1.6.24：conf 沒 GOLIVE_ENV → 先看本機網段（SITE_MAP 第三欄），跟選單 A／--print-env 同規則；判不出來才問
+        resolve_site
+        [[ -n $SITE_ZONE ]] && { GOLIVE_ENV=$SITE_ZONE; echo "環境依本機網段（${SITE_NAME:-?}）判定：$( [[ $SITE_ZONE == UAT ]] && echo 測試機 UAT || echo 正式機 PROD )（要改請加 -e PROD|UAT）"; }
+    fi
     if [[ -z $GOLIVE_ENV ]] && { : </dev/tty; } 2>/dev/null; then
         read -r -p "這台是 1) 正式機 PROD  2) 測試機 UAT ？[1/2] " _e </dev/tty
         case $_e in 2|u|U|uat|UAT) GOLIVE_ENV=UAT;; 1|p|P|prod|PROD) GOLIVE_ENV=PROD;; *) echo "請輸入 1 或 2"; exit 1;; esac
@@ -3431,6 +3583,8 @@ case "$1" in
                echo "      $0 --install-arcsight [-n]   只設定 syslog 轉送本機房 ArcSight（5.4，先備份；-n 只列會改什麼）"
                echo "      $0 --fix-item <dns|firewall|selinux|sysacct PROD|mail|snmp-public|telnet>   單獨做一項自動設定（1.3／1.8／1.17／1.21／3.4／3.5，各自先備份）"
                echo "      $0 --fix-item fcbinst   v1.6.23：2.7 用 /opt 的 fcb*.tgz 解開裝好＋補 root 排程"
+               echo "      $0 --fix-item fcb8 [0007 0008 0009 0016 0019 0020]   v1.6.24：RHEL 8 公司 FCB 6 條（沒給＝全做）"
+               echo "      $0 --fix-item localrepo   v1.6.24：停用啟用中但沒掛載的本機光碟來源（baseurl=file://）"
                echo "      $0 --fix-item <snmp|satellite|ssh|rootpw PROD|UAT>   v1.6.19：1.10 SNMP community、1.16 Satellite 註冊、3.1 SSH 弱加密、root 密碼（golive_site.conf，值不顯示）"
                echo "      $0 --fix-item fcb <動作…>   2.8 FCB 逐項（只接受腳本內對照表的動作；-F／選單 A 會自己挑）"
                echo "      $0 --install-edr -e PROD|UAT   只安裝 EDR（同目錄 $EDR_INSTALLER，依機房選群組）"

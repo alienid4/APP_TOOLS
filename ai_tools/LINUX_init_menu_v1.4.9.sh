@@ -10,21 +10,22 @@ if [ -z "${BASH_VERSION:-}" ] || case ":${SHELLOPTS:-}:" in *:posix:*) true;; *)
 fi
 unset GL_BASH_REEXEC
 # =============================================================================
-# LINUX_init_menu_v1.4.8.sh  2026-12-07
+# LINUX_init_menu_v1.4.9.sh  2026-12-07
 # 新機初始化選單（一問一答）：
 #   1) 設定 IP（nmcli）   2) 設定 hostname   3) 建 VG / LV（呼叫 LINUX_init_vgcreate_v*.sh）
 #   4) 上線前檢查（golive_check_linux_v*.sh） 5) 看目前狀態   6) 設定（臨時安裝帳號、指令紀錄、syslog 轉送 ArcSight、安裝防毒、安裝 EDR）
 #   A) 全部做完（只在開頭問一次主機名，已正確就不問）：建臨時帳號→Satellite 註冊→裝防毒→檢查→自動設定→裝 EDR→再檢查出報告→印雜湊值→自動重開機；缺資料就跳過，列在報告最上面
 #   B) 同 A，但做完不重開機   0) 離開
 # 每一步都有預設值；變更前先列出要執行的指令，輸入 y 才做；紀錄寫 /var/log/LINUX_init_menu.log
-# 用法：sudo bash LINUX_init_menu_v1.4.8.sh            （加 --no-reboot：A 做完也不重開機，同 B）
-#       sudo bash LINUX_init_menu_v1.4.8.sh --api (-t 工單號 | -m "備註") [--hostname 主機名] [--no-edr] [--no-reboot] [--run-id 編號]
+# 用法：sudo bash LINUX_init_menu_v1.4.9.sh            （加 --no-reboot：A 做完也不重開機，同 B）
+#       sudo bash LINUX_init_menu_v1.4.9.sh --api (-t 工單號 | -m "備註") [--hostname 主機名] [--no-edr] [--no-reboot] [--run-id 編號]
 #            ＝給 WEBITv3 呼叫的不互動 A：完全不問；結果寫 /var/lib/golive/last_result.env（重開機前就寫好）；stdout 最後一行 GOLIVE_RESULT_FILE=<路徑>
 #            結束碼：0 報告出了、自動設定全過（沒加 --no-reboot 就排 1 分鐘後重開）／10 報告出了、有自動設定失敗（不重開）
 #                    11 root 已被改過或查不出（只檢查、不改、不重開）／12 已有一個 A 在跑或已排重開／13 報告出了、設定全過，但排重開機失敗（要手動重開）／20 沒產出報告、異常或被中斷（不重開）／2 參數錯／1 不是 root
-#       sudo bash LINUX_init_menu_v1.4.8.sh --last-result   印上一次 A 的結果檔（重開機後取結果用；沒有＝結束碼 3）
+#       sudo bash LINUX_init_menu_v1.4.9.sh --last-result   印上一次 A 的結果檔（重開機後取結果用；沒有＝結束碼 3）
 # 注意：改 IP 會讓用舊 IP 連進來的 SSH 斷線，建議在 vCenter 主控台（Web Console）做。
 # 只支援 NetworkManager 管理的一般乙太網卡（VM 單一 vmxnet3；VLAN 在 vSphere 埠群組做）。
+# v1.4.9 2026-12-09（007T）：①A 結尾誤報「臨時帳號沒建成」（ta_show 最後一行沒程序時回 1）②光碟來源沒掛 → 呼叫主程式 --fix-item localrepo 先停用（原本只提醒）
 # v1.4.8 2026-12-07（007T）：A／B 整段畫面另存 /var/log/golive_A_<時間>_*.log（root 600、留 20 份、--api 不存），重開機前收好再 sync（原本外面包 script 不加 -f，重開時尾巴會掉）
 # v1.4.8 2026-12-07：給 WEBITv3 呼叫（NB-Q6）：--api 不互動 A（工單號／備註、主機名、不裝 EDR、不重開機都用參數帶）；結果檔固定 /var/lib/golive/last_result.env
 #                  （開始就寫 STATUS=running，結束寫 STATUS=done＋報告位置、雜湊、結論 VERDICT、root 狀態、BOOT_ID、是否排了重開），--last-result 讀回；
@@ -434,6 +435,7 @@ ta_show() {   # 顯示臨時帳號現況
     id -nG "$TA" 2>/dev/null | tr ' ' '\n' | grep -qxE 'wheel|sudo' && warn "$TA 在 wheel／sudo 群組裡（另一條 sudo 權限來源）"
     local n; n=$(ta_procs | wc -l)
     (( n > 0 )) && warn "$TA 目前有 $n 個程序（含 sudo 出去的；帳號到期前就登入的連線不會被踢掉）：ps -o pid,user,lstart,cmd -p \$(其 PID)"
+    return 0   # v1.4.9（U17）：沒程序時上一行回 1，會讓 ta_do_create 誤判「沒建成」
 }
 
 ta_conf_ok() {   # 預設密碼設定檔：root 擁有、不是連結、只有 root 能讀寫（600／400）
@@ -543,6 +545,7 @@ ta_do_create() {   # 不問：$1 單號 $2 用預設密碼(1/0) $3 有舊權限�
     ok "$TA 建好：$TA_ENV，到期 $TA_EXP（$TA_DAYS 天），第一次登入要改密碼"
     say "  到期當天起自動不能登入、不能 sudo（不用回來刪）；AP 再申請用 2「重新開放」"
     ta_show
+    return 0
 }
 ta_auto() {   # 選單 A：$1＝PROD|UAT；不問。已存在不動；沒預設密碼檔（或權限不安全）就跳過。結果一句放 TA_RES 給 A 彙整
     LAST_ERR=""
@@ -714,7 +717,7 @@ av_install() {   # $1＝auto：不問（多支取版號最大、不 y/N）
 a_need_sat() {   # RHEL、有 subscription-manager、還沒有註冊憑證 → 要先註冊（不呼叫 subscription-manager：沒註冊時它會連 Red Hat 卡約 2 分鐘）
     [[ -f ${LIM_REDHAT_FILE:-/etc/redhat-release} ]] && command -v subscription-manager >/dev/null 2>&1 && [[ ! -s ${LIM_SAT_CERT:-/etc/pki/consumer/cert.pem} ]]
 }
-a_media_check() {   # v1.4.7（007T）：範本的光碟來源（baseurl=file://…）啟用但沒掛 → 之後所有 dnf 都失敗；只列出、不改 repo 檔（手動，跟 Satellite 註冊一起處理）
+a_media_check() {   # v1.4.7（007T）：範本的光碟來源（baseurl=file://…）啟用但沒掛 → 之後所有 dnf 都失敗；v1.4.9 起交主程式 --fix-item localrepo 停用（只在非唯讀流程呼叫）
     local d=${LIM_REPO_DIR:-/etc/yum.repos.d} bad="" id p
     [[ -d $d ]] || return 0
     while IFS='|' read -r id p; do
@@ -727,7 +730,9 @@ a_media_check() {   # v1.4.7（007T）：範本的光碟來源（baseurl=file://
         /^[ \t]*baseurl[ \t]*=/ { v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t\r]+$/, "", v); url = v; next }
         END { out() }' "$d"/*.repo 2>/dev/null)
     [[ -z $bad ]] && return 0
-    note "本機光碟來源已啟用但沒有掛載：$bad → 之後所有 dnf 都會失敗。手動：掛上光碟，或把該 repo 改 enabled=0（跟 Satellite 註冊一起處理）"
+    say "本機光碟來源已啟用但沒有掛載：$bad → 先停用（不然之後所有 dnf 都會失敗）"   # v1.4.9（U18）：原本只提醒，007T 因此缺 dstat
+    run_sub golive_check_linux --fix-item localrepo </dev/null && return 0
+    note "本機光碟來源已啟用但沒有掛載：$bad，自動停用沒成功（原因見上面）→ 之後 dnf 可能失敗。手動：掛上光碟，或把該 repo 改 enabled=0"
 }
 a_conf_perm() {   # golive_site.conf 內含密碼：不是 root 600 時，臨時帳號、root 密碼、SNMP 都會被跳過
     # root 擁有、別人不能寫的一般檔（640、644、700…）→ 直接改成 600（只會更嚴；內容本來就只該給 root 看）
@@ -810,7 +815,7 @@ res_write() {   # $1＝main 主程式結果檔（可空）；其餘＝KEY=VALUE�
             done < <(head -n 60 "$src")
         fi
         echo "RESULT_SCHEMA=1"
-        echo "MENU_VER=1.4.8"
+        echo "MENU_VER=1.4.9"
         echo "RUN_ID=$(res_clean "$API_RUN_ID")"
         echo "MODE=$(res_clean "$A_MODE")"
         echo "STARTED=$A_STARTED"
